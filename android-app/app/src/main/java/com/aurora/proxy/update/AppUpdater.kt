@@ -219,25 +219,97 @@ object AppUpdateManager {
             it.copy(status = UpdateStatus.ReadyToInstall(release, apkFile))
         }
 
-        withContext(Dispatchers.Main) {
-            val contentUri = FileProvider.getUriForFile(
-                appContext,
-                "${appContext.packageName}.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching { appContext.startActivity(installIntent) }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(status = UpdateStatus.Error(err.localizedMessage ?: "Не удалось открыть установщик"))
-                    }
+        // Prefer Android PackageInstaller.Session so installation happens in-app
+        // without kicking the user out to an external file installer
+        val sessionResult = runCatching {
+            installViaPackageInstaller(appContext, apkFile)
+        }
+        if (sessionResult.isFailure) {
+            withContext(Dispatchers.Main) {
+                val contentUri = FileProvider.getUriForFile(
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
+                    apkFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+                runCatching { appContext.startActivity(installIntent) }
+                    .onFailure { err ->
+                        _state.update {
+                            it.copy(status = UpdateStatus.Error(err.localizedMessage ?: "Не удалось открыть установщик"))
+                        }
+                    }
+            }
         }
     }
+
+    private fun installViaPackageInstaller(appContext: Context, apkFile: File) {
+        val installer = appContext.packageManager.packageInstaller
+        val params = android.content.pm.PackageInstaller.SessionParams(
+            android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+        ).apply {
+            setSize(apkFile.length())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val sessionId = installer.createSession(params)
+        val session = installer.openSession(sessionId)
+        try {
+            java.io.BufferedInputStream(apkFile.inputStream(), 128 * 1024).use { input ->
+                session.openWrite("base.apk", 0, apkFile.length()).use { output ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                    }
+                    session.fsync(output)
+                }
+            }
+            val callbackIntent = Intent(appContext, UpdateInstallReceiver::class.java).apply {
+                action = ACTION_INSTALL_COMMIT
+            }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+            } else {
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = android.app.PendingIntent.getBroadcast(
+                appContext,
+                sessionId,
+                callbackIntent,
+                flags
+            )
+            session.commit(pendingIntent.intentSender)
+        } catch (t: Throwable) {
+            runCatching { session.abandon() }
+            throw t
+        } finally {
+            runCatching { session.close() }
+        }
+    }
+
+    internal const val ACTION_INSTALL_COMMIT = "com.aurora.proxy.action.INSTALL_COMMIT"
+
+    internal fun onInstallError(message: String) {
+        _state.update { it.copy(status = UpdateStatus.Error(message)) }
+    }
+
+    private fun cleanMarkdown(raw: String): String =
+        raw.lines()
+            .map { line ->
+                line.trim()
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace("**", "")
+                    .replace("`", "")
+                    .replace(Regex("^-\\s+"), "• ")
+            }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
 
     private fun readInstalledVersion(context: Context): Pair<String, Long> {
         return runCatching {
@@ -296,7 +368,7 @@ object AppUpdateManager {
             versionCode = 0L,
             versionName = cleanVersion,
             apkUrl = apkUrl,
-            changelog = body
+            changelog = cleanMarkdown(body)
         )
     }
 

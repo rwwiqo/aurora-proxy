@@ -52,6 +52,11 @@
                 android:value="VPN service" />
         </service>
 
+        <!-- Receiver для встроенной установки APK через PackageInstaller.Session -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
+
         <!-- FileProvider для установки скачанных APK-обновлений -->
         <provider
             android:name="androidx.core.content.FileProvider"

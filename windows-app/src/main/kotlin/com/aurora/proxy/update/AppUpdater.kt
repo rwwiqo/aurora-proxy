@@ -201,13 +201,47 @@ object AppUpdateManager {
             // Stop sing-box & system proxy so MSI can cleanly replace all files without locks
             runCatching { com.aurora.proxy.vpn.AuroraVpnService.stop() }
             if (installerFile.name.endsWith(".msi", ignoreCase = true)) {
-                ProcessBuilder("msiexec", "/i", installerFile.absolutePath).start()
+                val currentPid = ProcessHandle.current().pid()
+                val currentExe = ProcessHandle.current().info().command().orElse("")
+                val appExePath = if (currentExe.endsWith("Aurora Proxy.exe", ignoreCase = true) && File(currentExe).exists()) {
+                    currentExe
+                } else {
+                    val localAppData = System.getenv("LOCALAPPDATA") ?: ""
+                    File(localAppData, "Aurora Proxy\\Aurora Proxy.exe").absolutePath
+                }
+
+                val msiEsc = installerFile.absolutePath.replace("'", "''")
+                val exeEsc = appExePath.replace("'", "''")
+                val scriptFile = File(installerFile.parentFile, "apply-update.ps1")
+                val d = '$'
+                val scriptContent = """
+                    ${d}ErrorActionPreference = 'SilentlyContinue'
+                    try { Wait-Process -Id $currentPid -Timeout 12 } catch {}
+                    Start-Sleep -Milliseconds 300
+                    ${d}p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '$msiEsc', '/qn', '/norestart') -WindowStyle Hidden -PassThru -Wait
+                    if (${d}p.ExitCode -ne 0) {
+                        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '$msiEsc') -Wait
+                    }
+                    if (Test-Path '$exeEsc') {
+                        Start-Process -FilePath '$exeEsc'
+                    }
+                    Remove-Item -LiteralPath ${d}MyInvocation.MyCommand.Path -Force
+                """.trimIndent()
+                scriptFile.writeText(scriptContent, Charsets.UTF_8)
+
+                ProcessBuilder(
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle", "Hidden",
+                    "-ExecutionPolicy", "Bypass",
+                    "-File", scriptFile.absolutePath
+                ).start()
             } else {
                 ProcessBuilder(installerFile.absolutePath).start()
             }
-            // Exit current app shortly after launching MSI so upgrade completes seamlessly
             scope.launch {
-                kotlinx.coroutines.delay(500)
+                kotlinx.coroutines.delay(250)
                 kotlin.system.exitProcess(0)
             }
         }.onFailure { err ->
@@ -216,6 +250,18 @@ object AppUpdateManager {
             }
         }
     }
+
+    private fun cleanMarkdown(raw: String): String =
+        raw.lines()
+            .map { line ->
+                line.trim()
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace("**", "")
+                    .replace("`", "")
+                    .replace(Regex("^-\\s+"), "• ")
+            }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
 
     private fun fetchLatestRelease(feedUrl: String): AppReleaseInfo {
         val rawJson = httpGetText(feedUrl)
@@ -252,7 +298,7 @@ object AppUpdateManager {
             versionCode = 0L,
             versionName = cleanVersion,
             apkUrl = installerUrl,
-            changelog = body
+            changelog = cleanMarkdown(body)
         )
     }
 
