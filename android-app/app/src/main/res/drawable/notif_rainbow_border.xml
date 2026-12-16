@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Радужная обводка вокруг тёмного уведомления. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="26dp" />
+            <gradient
+                android:angle="45"
+                android:startColor="#D9FF6FD8"
+                android:centerColor="#D95CE1FF"
+                android:endColor="#D93BFF8C"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item
+        android:left="1.4dp"
+        android:top="1.4dp"
+        android:right="1.4dp"
+        android:bottom="1.4dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="24.6dp" />
+            <solid android:color="#FF0A100D" />
+        </shape>
+    </item>
+</layer-list>

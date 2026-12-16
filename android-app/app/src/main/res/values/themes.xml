@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Базовая тема: тёмная, без ActionBar — весь UI рисуется Compose'ом.
+     Позже (фаза 5) будет заменена на кастомные пресеты liquid glass. -->
+<resources>
+    <style name="Theme.AuroraProxy" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/aurora_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

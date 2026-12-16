@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Палитра Aurora Proxy: сочный зелёный акцент #4AE67C (фото телефона пользователя),
+     глубокий тёмно-зелёно-синий фон — задел под frost/ice и sakura темы. -->
+<resources>
+    <color name="aurora_bg">#090B10</color>
+    <color name="aurora_accent">#48FF96</color>
+    <color name="aurora_surface">#102A1E</color>
+    <color name="aurora_text">#F4FFFA</color>
+    <color name="ic_launcher_background">#0B0B0C</color>
+</resources>

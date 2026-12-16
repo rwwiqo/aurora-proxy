@@ -1,0 +1,45 @@
+# Rust build artifacts & local NDK linker paths
+/target/
+/rust-jni/target/
+/.cargo/
+**/*.rs.bk
+
+# Gradle / Kotlin / Android build artifacts
+**/build/
+**/.gradle/
+**/.kotlin/
+**/.cxx/
+**/local.properties
+android-app/app/release/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.msi
+*.exe
+
+# Signing keys & secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+
+# Large prebuilt third-party binaries (download from official sing-box releases)
+android-app/app/libs/libbox.aar
+windows-app/src/main/resources/native/sing-box.exe
+windows-app/src/main/resources/native/aurora_jni.dll
+
+# Personal profiles, backups & local notes
+profiles.json
+_core_backup/
+QWEN.md
+
+# IDE & OS files
+.idea/
+**/.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

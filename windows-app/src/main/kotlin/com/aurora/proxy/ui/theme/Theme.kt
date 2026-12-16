@@ -1,0 +1,429 @@
+package com.aurora.proxy.ui.theme
+
+import com.aurora.proxy.platform.DesktopContext as Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.aurora.proxy.platform.LocalContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Immutable
+data class AuroraPalette(
+    val id: String,
+    val colorNameRu: String,
+    val colorNameEn: String,
+    val accent: Color,
+    val accentGlow: Color,
+    val accentDeep: Color,
+    val backgroundTop: Color,
+    val backgroundMid: Color,
+    val backgroundBottom: Color,
+    val surface: Color,
+    val glassSurface: Color,
+    val glassBorder: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val particleTint: Color,
+    val auroraA: Color,
+    val auroraB: Color
+) {
+    fun colorName(isRu: Boolean): String = if (isRu) colorNameRu else colorNameEn
+
+    val swatchBrush: Brush
+        get() = Brush.linearGradient(
+            listOf(accentGlow, accent, accentDeep)
+        )
+}
+
+object AuroraPalettes {
+
+    val AuroraGreen = AuroraPalette(
+        id = "aurora-green",
+        colorNameRu = "Зелёный",
+        colorNameEn = "Green",
+        accent = Color(0xFF48FF96),
+        accentGlow = Color(0xFFB9FFDB),
+        accentDeep = Color(0xFF16A05A),
+        backgroundTop = Color(0xFF071710),
+        backgroundMid = Color(0xFF0A2318),
+        backgroundBottom = Color(0xFF0F2F20),
+        surface = Color(0xFF112B1E),
+        glassSurface = Color(0x99153428),
+        glassBorder = Color(0x66BEFFD2),
+        textPrimary = Color(0xFFF4FFFA),
+        textSecondary = Color(0xFF9FCAB4),
+        particleTint = Color(0xFF93FFC4),
+        auroraA = Color(0xFF3BFFA7),
+        auroraB = Color(0xFF4FD8FF)
+    )
+
+    val FrostIce = AuroraPalette(
+        id = "frost",
+        colorNameRu = "Голубой",
+        colorNameEn = "Cyan",
+        accent = Color(0xFF6BEAFF),
+        accentGlow = Color(0xFFC4FAFF),
+        accentDeep = Color(0xFF1492BC),
+        backgroundTop = Color(0xFF061420),
+        backgroundMid = Color(0xFF0A2034),
+        backgroundBottom = Color(0xFF0F2C46),
+        surface = Color(0xFF102A44),
+        glassSurface = Color(0x99102F4A),
+        glassBorder = Color(0x66C2F5FF),
+        textPrimary = Color(0xFFF1FCFF),
+        textSecondary = Color(0xFF9BC1D9),
+        particleTint = Color(0xFFD6FAFF),
+        auroraA = Color(0xFF52DEFF),
+        auroraB = Color(0xFF8A97FF)
+    )
+
+    val SakuraBloom = AuroraPalette(
+        id = "sakura",
+        colorNameRu = "Розовый",
+        colorNameEn = "Pink",
+        accent = Color(0xFFFF7FBC),
+        accentGlow = Color(0xFFFFC2E0),
+        accentDeep = Color(0xFFC43A7E),
+        backgroundTop = Color(0xFF1B0814),
+        backgroundMid = Color(0xFF271020),
+        backgroundBottom = Color(0xFF33172B),
+        surface = Color(0xFF301727),
+        glassSurface = Color(0x99341A2C),
+        glassBorder = Color(0x66FFADD5),
+        textPrimary = Color(0xFFFFF4F9),
+        textSecondary = Color(0xFFD2A6BB),
+        particleTint = Color(0xFFFFCBE4),
+        auroraA = Color(0xFFFF7FBC),
+        auroraB = Color(0xFFC18CFF)
+    )
+
+    val VioletNebula = AuroraPalette(
+        id = "nebula",
+        colorNameRu = "Фиолетовый",
+        colorNameEn = "Violet",
+        accent = Color(0xFFB49BFF),
+        accentGlow = Color(0xFFE0D4FF),
+        accentDeep = Color(0xFF7752FF),
+        backgroundTop = Color(0xFF0B0719),
+        backgroundMid = Color(0xFF160D2E),
+        backgroundBottom = Color(0xFF1E1542),
+        surface = Color(0xFF201943),
+        glassSurface = Color(0x99251C52),
+        glassBorder = Color(0x66C8B6FF),
+        textPrimary = Color(0xFFF6F2FF),
+        textSecondary = Color(0xFFB3A8D6),
+        particleTint = Color(0xFFD6C6FF),
+        auroraA = Color(0xFFA98CFF),
+        auroraB = Color(0xFF57D2FF)
+    )
+
+    val Sunset = AuroraPalette(
+        id = "sunset",
+        colorNameRu = "Оранжевый",
+        colorNameEn = "Orange",
+        accent = Color(0xFFFF9860),
+        accentGlow = Color(0xFFFFD2A6),
+        accentDeep = Color(0xFFD25C25),
+        backgroundTop = Color(0xFF1B0B06),
+        backgroundMid = Color(0xFF2A150D),
+        backgroundBottom = Color(0xFF372018),
+        surface = Color(0xFF2E1B16),
+        glassSurface = Color(0x99361F18),
+        glassBorder = Color(0x66FFC19A),
+        textPrimary = Color(0xFFFFF6F0),
+        textSecondary = Color(0xFFD5B2A1),
+        particleTint = Color(0xFFFFCFA2),
+        auroraA = Color(0xFFFF8A55),
+        auroraB = Color(0xFFFF6499)
+    )
+
+    val Cobalt = AuroraPalette(
+        id = "cobalt",
+        colorNameRu = "Синий",
+        colorNameEn = "Blue",
+        accent = Color(0xFF7EB2FF),
+        accentGlow = Color(0xFFC6DBFF),
+        accentDeep = Color(0xFF3B6FE0),
+        backgroundTop = Color(0xFF061020),
+        backgroundMid = Color(0xFF0C1B38),
+        backgroundBottom = Color(0xFF12274C),
+        surface = Color(0xFF132747),
+        glassSurface = Color(0x99152C52),
+        glassBorder = Color(0x6696C3FF),
+        textPrimary = Color(0xFFF2F7FF),
+        textSecondary = Color(0xFFA0B8D8),
+        particleTint = Color(0xFFB6D2FF),
+        auroraA = Color(0xFF6E9DFF),
+        auroraB = Color(0xFF4FDFFF)
+    )
+
+    val all: List<AuroraPalette> = listOf(
+        AuroraGreen,
+        FrostIce,
+        SakuraBloom,
+        VioletNebula,
+        Sunset,
+        Cobalt
+    )
+
+    fun byId(id: String): AuroraPalette = all.firstOrNull { it.id == id } ?: Cobalt
+}
+
+@Immutable
+data class AuroraVisualConfig(
+    val themeId: String = AuroraPalettes.Cobalt.id,
+    val ambientEnabled: Boolean = true,
+    val particleType: String = "snow",
+    val ambientDensity: Int = 55,
+    val liquidGlass: Boolean = true,
+    val glassOpacity: Float = 0.55f,
+    val rainbowBorder: Boolean = true,
+    val showMascot: Boolean = true,
+    val hapticsEnabled: Boolean = true,
+    val language: String = LANGUAGE_RU
+) {
+    val isRussian: Boolean get() = language != LANGUAGE_EN
+
+    fun toRustConfigJson(): String {
+        val palette = AuroraPalettes.byId(themeId)
+        fun Color.toRgbArray(): JSONArray = JSONArray().apply {
+            put((red * 255).toInt().coerceIn(0, 255))
+            put((green * 255).toInt().coerceIn(0, 255))
+            put((blue * 255).toInt().coerceIn(0, 255))
+        }
+
+        val themeObj = JSONObject().apply {
+            put("id", palette.id)
+            put(
+                "palette",
+                JSONObject().apply {
+                    put("name", palette.id)
+                    put("accent", palette.accent.toRgbArray())
+                    put("background", palette.backgroundTop.toRgbArray())
+                    put("surface", palette.surface.toRgbArray())
+                    put("text_primary", palette.textPrimary.toRgbArray())
+                    put("text_secondary", palette.textSecondary.toRgbArray())
+                }
+            )
+        }
+
+        return JSONObject().apply {
+            put("theme_id", themeId)
+            put("language", language)
+            put("themes", JSONArray().put(themeObj))
+            put(
+                "ambient",
+                JSONObject().apply {
+                    put("enabled", ambientEnabled)
+                    put("particle_type", particleType)
+                    put("density", ambientDensity.coerceIn(10, 140))
+                }
+            )
+            put("liquid_glass", liquidGlass)
+            put("rainbow_border", rainbowBorder)
+        }.toString()
+    }
+
+    companion object {
+        const val LANGUAGE_RU = "ru"
+        const val LANGUAGE_EN = "en"
+
+        private const val PREFS_NAME = "aurora_ui_prefs"
+        private const val KEY_THEME_ID = "theme_id"
+        private const val KEY_AMBIENT_ENABLED = "ambient_enabled"
+        private const val KEY_PARTICLE_TYPE = "particle_type"
+        private const val KEY_AMBIENT_DENSITY = "ambient_density"
+        private const val KEY_LIQUID_GLASS = "liquid_glass"
+        private const val KEY_GLASS_OPACITY = "glass_opacity"
+        private const val KEY_RAINBOW_BORDER = "rainbow_border"
+        private const val KEY_SHOW_MASCOT = "show_mascot"
+        private const val KEY_HAPTICS = "haptics_enabled"
+        private const val KEY_LANGUAGE = "language"
+        private const val KEY_SPLIT_TUNNEL = "net_split_tunnel"
+        private const val KEY_SPLIT_DNS = "net_split_dns"
+        private const val KEY_BYEDPI = "net_byedpi"
+
+        private val VALID_PARTICLE_TYPES = setOf("aurora", "snow", "sakura", "ice_dust")
+
+        fun load(context: Context): AuroraVisualConfig {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedThemeId = prefs.getString(KEY_THEME_ID, AuroraPalettes.Cobalt.id)
+                ?: AuroraPalettes.Cobalt.id
+            val resolvedThemeId = AuroraPalettes.byId(savedThemeId).id
+            val savedParticle = prefs.getString(KEY_PARTICLE_TYPE, "snow") ?: "snow"
+            val resolvedParticle = if (savedParticle in VALID_PARTICLE_TYPES) savedParticle else "snow"
+
+            val savedLanguage = prefs.getString(KEY_LANGUAGE, LANGUAGE_RU) ?: LANGUAGE_RU
+            val resolvedLanguage = if (savedLanguage == LANGUAGE_EN) LANGUAGE_EN else LANGUAGE_RU
+
+            return AuroraVisualConfig(
+                themeId = resolvedThemeId,
+                ambientEnabled = prefs.getBoolean(KEY_AMBIENT_ENABLED, true),
+                particleType = resolvedParticle,
+                ambientDensity = prefs.getInt(KEY_AMBIENT_DENSITY, 55).coerceIn(15, 120),
+                liquidGlass = prefs.getBoolean(KEY_LIQUID_GLASS, true),
+                glassOpacity = prefs.getFloat(KEY_GLASS_OPACITY, 0.55f).coerceIn(0.08f, 0.96f),
+                rainbowBorder = prefs.getBoolean(KEY_RAINBOW_BORDER, true),
+                showMascot = prefs.getBoolean(KEY_SHOW_MASCOT, true),
+                hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
+                language = resolvedLanguage
+            )
+        }
+
+        fun save(context: Context, config: AuroraVisualConfig, sync: Boolean = true) {
+            val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_THEME_ID, AuroraPalettes.byId(config.themeId).id)
+                .putBoolean(KEY_AMBIENT_ENABLED, config.ambientEnabled)
+                .putString(
+                    KEY_PARTICLE_TYPE,
+                    if (config.particleType in VALID_PARTICLE_TYPES) config.particleType else "snow"
+                )
+                .putInt(KEY_AMBIENT_DENSITY, config.ambientDensity.coerceIn(15, 120))
+                .putBoolean(KEY_LIQUID_GLASS, config.liquidGlass)
+                .putFloat(KEY_GLASS_OPACITY, config.glassOpacity.coerceIn(0.08f, 0.96f))
+                .putBoolean(KEY_RAINBOW_BORDER, config.rainbowBorder)
+                .putBoolean(KEY_SHOW_MASCOT, config.showMascot)
+                .putBoolean(KEY_HAPTICS, config.hapticsEnabled)
+                .putString(KEY_LANGUAGE, if (config.language == LANGUAGE_EN) LANGUAGE_EN else LANGUAGE_RU)
+            if (sync) {
+                editor.commit()
+            } else {
+                editor.apply()
+            }
+        }
+
+        fun getThemeId(context: Context): String {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_THEME_ID, AuroraPalettes.Cobalt.id) ?: AuroraPalettes.Cobalt.id
+            return AuroraPalettes.byId(raw).id
+        }
+
+        fun getNetworkFlags(context: Context): NetworkToggleFlags {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return NetworkToggleFlags(
+                splitTunneling = prefs.getBoolean(KEY_SPLIT_TUNNEL, false),
+                splitDns = prefs.getBoolean(KEY_SPLIT_DNS, true),
+                byeDpi = prefs.getBoolean(KEY_BYEDPI, false)
+            )
+        }
+
+        fun saveNetworkFlags(context: Context, flags: NetworkToggleFlags) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SPLIT_TUNNEL, flags.splitTunneling)
+                .putBoolean(KEY_SPLIT_DNS, flags.splitDns)
+                .putBoolean(KEY_BYEDPI, flags.byeDpi)
+                .commit()
+        }
+    }
+}
+
+@Immutable
+data class NetworkToggleFlags(
+    val splitTunneling: Boolean = false,
+    val splitDns: Boolean = true,
+    val byeDpi: Boolean = false
+)
+
+object AuroraMotion {
+    val smooth = CubicBezierEasing(0.22f, 0.9f, 0.24f, 1f)
+    val out = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+
+    fun <T> smoothTween(durationMillis: Int = 420) = tween<T>(durationMillis, easing = smooth)
+    fun <T> outTween(durationMillis: Int = 520) = tween<T>(durationMillis, easing = out)
+}
+
+val LocalAuroraPalette = staticCompositionLocalOf { AuroraPalettes.Cobalt }
+val LocalAuroraConfig = staticCompositionLocalOf { AuroraVisualConfig() }
+
+@Composable
+fun AuroraProxyTheme(
+    visualConfig: AuroraVisualConfig = AuroraVisualConfig(),
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    LaunchedEffect(visualConfig) {
+        AuroraVisualConfig.save(context, visualConfig, sync = false)
+    }
+    val target = AuroraPalettes.byId(visualConfig.themeId)
+    val spec = tween<Color>(560, easing = FastOutSlowInEasing)
+
+    val accent by animateColorAsState(target.accent, spec, label = "accent")
+    val accentGlow by animateColorAsState(target.accentGlow, spec, label = "glow")
+    val accentDeep by animateColorAsState(target.accentDeep, spec, label = "deep")
+    val bgTop by animateColorAsState(target.backgroundTop, spec, label = "bgTop")
+    val bgMid by animateColorAsState(target.backgroundMid, spec, label = "bgMid")
+    val bgBottom by animateColorAsState(target.backgroundBottom, spec, label = "bgBottom")
+    val surface by animateColorAsState(target.surface, spec, label = "surface")
+    val glassSurface by animateColorAsState(target.glassSurface, spec, label = "glassSurface")
+    val glassBorder by animateColorAsState(target.glassBorder, spec, label = "glassBorder")
+    val auroraA by animateColorAsState(target.auroraA, spec, label = "auroraA")
+    val auroraB by animateColorAsState(target.auroraB, spec, label = "auroraB")
+
+    val textPrimary by animateColorAsState(target.textPrimary, spec, label = "textPrimary")
+    val textSecondary by animateColorAsState(target.textSecondary, spec, label = "textSecondary")
+    val particleTint by animateColorAsState(target.particleTint, spec, label = "particleTint")
+
+    val animatedPalette = target.copy(
+        accent = accent,
+        accentGlow = accentGlow,
+        accentDeep = accentDeep,
+        backgroundTop = bgTop,
+        backgroundMid = bgMid,
+        backgroundBottom = bgBottom,
+        surface = surface,
+        glassSurface = glassSurface,
+        glassBorder = glassBorder,
+        textPrimary = textPrimary,
+        textSecondary = textSecondary,
+        particleTint = particleTint,
+        auroraA = auroraA,
+        auroraB = auroraB
+    )
+
+    val colorScheme = darkColorScheme(
+        primary = accent,
+        onPrimary = bgTop,
+        primaryContainer = accentDeep,
+        onPrimaryContainer = textPrimary,
+        secondary = accentGlow,
+        onSecondary = bgTop,
+        secondaryContainer = surface,
+        onSecondaryContainer = textPrimary,
+        background = bgTop,
+        onBackground = textPrimary,
+        surface = surface,
+        onSurface = textPrimary,
+        surfaceVariant = bgMid,
+        onSurfaceVariant = textSecondary,
+        outline = glassBorder,
+        error = Color(0xFFFF6B81),
+        onError = Color(0xFF2A0710),
+        errorContainer = Color(0xFF3A111C),
+        onErrorContainer = Color(0xFFFFC7D0)
+    )
+
+    CompositionLocalProvider(
+        LocalAuroraPalette provides animatedPalette,
+        LocalAuroraConfig provides visualConfig,
+        LocalStrings provides AuroraStrings(visualConfig.isRussian)
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            content = content
+        )
+    }
+}

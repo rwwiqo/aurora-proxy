@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Милая шапочка / макушка маскота сверху -->
+    <path android:pathData="M41.5,38.5 Q53.5,18.5 66.5,38.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="44"
+                android:startY="22"
+                android:endX="64"
+                android:endY="40">
+                <item android:offset="0" android:color="#FF4DD3FF" />
+                <item android:offset="1" android:color="#FF129FF0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Помпончик справа на шапочке -->
+    <path
+        android:pathData="M61.5,25.5 A4.6,4.6 0 1,1 61.49,25.5 Z"
+        android:fillColor="#FF3CC8FF" />
+
+    <!-- Голубая сфера маскота -->
+    <path android:pathData="M54,32 A26.5,26.5 0 1,1 53.99,32 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="46"
+                android:centerY="46"
+                android:gradientRadius="36">
+                <item android:offset="0" android:color="#FF5AD6FF" />
+                <item android:offset="0.55" android:color="#FF19B2FA" />
+                <item android:offset="1" android:color="#FF0985DE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Белые слегка наклонённые глаза-капсулы -->
+    <group
+        android:pivotX="54"
+        android:pivotY="58.5"
+        android:rotation="-12">
+        <path
+            android:pathData="M46.2,50.8 A3.4,3.4 0 0,1 49.6,54.2 V62.8 A3.4,3.4 0 0,1 42.8,62.8 V54.2 A3.4,3.4 0 0,1 46.2,50.8 Z"
+            android:fillColor="#FFFFFFFF" />
+        <path
+            android:pathData="M61.8,50.8 A3.4,3.4 0 0,1 65.2,54.2 V62.8 A3.4,3.4 0 0,1 58.4,62.8 V54.2 A3.4,3.4 0 0,1 61.8,50.8 Z"
+            android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>
