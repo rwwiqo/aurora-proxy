@@ -43,6 +43,7 @@ object AuroraVpnService {
 
     private val lock = Any()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val ansiRegex = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
 
     init {
         Runtime.getRuntime().addShutdownHook(Thread {
@@ -58,7 +59,8 @@ object AuroraVpnService {
     }
 
     fun appendLog(message: String) {
-        val line = "[${timeFmt.format(Date())}] $message"
+        val clean = ansiRegex.replace(message, "")
+        val line = "[${timeFmt.format(Date())}] $clean"
         val current = _recentLogsFlow.value
         _recentLogsFlow.value = (current + line).takeLast(MAX_LOG_LINES)
     }

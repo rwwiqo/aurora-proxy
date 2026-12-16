@@ -221,6 +221,31 @@ fun main() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (java.awt.SystemTray.isSupported()) {
+            var attached = false
+            repeat(25) {
+                if (attached) return@repeat
+                val icons = java.awt.SystemTray.getSystemTray().trayIcons
+                if (icons.isNotEmpty()) {
+                    val icon = icons.last()
+                    icon.addMouseListener(object : java.awt.event.MouseAdapter() {
+                        override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                            if (javax.swing.SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1) {
+                                isWindowVisible = true
+                                windowState.isMinimized = false
+                                bringToFrontTrigger++
+                            }
+                        }
+                    })
+                    attached = true
+                } else {
+                    delay(100)
+                }
+            }
+        }
+    }
+
     val statusText = when {
         isConnected && serverLabel != null ->
             if (isRu) "🟢 Подключено: $serverLabel" else "🟢 Connected: $serverLabel"

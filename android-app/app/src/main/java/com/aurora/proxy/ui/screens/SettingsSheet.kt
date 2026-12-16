@@ -668,14 +668,54 @@ private fun SettingsMainPage(
         }
 
         if (recentLogs.isNotEmpty()) {
-            SettingsLabel(strings.logsTitle)
-            LiquidGlassCard(shape = RoundedCornerShape(16.dp)) {
-                Text(
-                    text = recentLogs.takeLast(12).joinToString("\n"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                    modifier = Modifier.padding(12.dp)
-                )
+            var logsExpanded by remember { mutableStateOf(false) }
+            LiquidGlassCard(shape = RoundedCornerShape(18.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { logsExpanded = !logsExpanded }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.logsTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "${recentLogs.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                        Text(
+                            text = if (logsExpanded) "⌄" else "›",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = palette.accentGlow
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = logsExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(
+                                color = palette.glassBorder.copy(alpha = 0.25f),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                            Text(
+                                text = recentLogs.takeLast(12).joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
