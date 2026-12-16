@@ -167,12 +167,19 @@ object AppUpdateManager {
         activeJob = scope.launch {
             val downloadResult = runCatching {
                 val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+                // Clean old cached APKs so stale versions are never reused
+                updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
                 val targetFile = File(updatesDir, "aurora-proxy-${release.versionName}.apk")
-                if (targetFile.exists()) targetFile.delete()
-                downloadFileWithProgress(release.apkUrl, targetFile) { progress ->
+                val partFile = File(updatesDir, "aurora-proxy-${release.versionName}.apk.part")
+                downloadFileWithProgress(release.apkUrl, partFile) { progress ->
                     _state.update {
                         it.copy(status = UpdateStatus.Downloading(release, progress))
                     }
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
                 }
                 targetFile
             }
@@ -243,10 +250,10 @@ object AppUpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            val versionName = info.versionName ?: "0.3.0"
+            val versionName = info.versionName ?: "0.3.1"
             val versionCode = PackageInfoCompat.getLongVersionCode(info)
             versionName to versionCode
-        }.getOrElse { "0.3.0" to 3L }
+        }.getOrElse { "0.3.1" to 4L }
     }
 
     private fun fetchLatestRelease(feedUrl: String): AppReleaseInfo {
@@ -294,7 +301,7 @@ object AppUpdateManager {
     }
 
     private fun httpGetText(urlString: String): String {
-        val conn = openFollowingRedirects(urlString)
+        val conn = openFollowingRedirects(urlString, isBinary = false)
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -311,7 +318,7 @@ object AppUpdateManager {
         target: File,
         onProgress: (Float) -> Unit
     ) {
-        val conn = openFollowingRedirects(urlString)
+        val conn = openFollowingRedirects(urlString, isBinary = true)
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -319,16 +326,24 @@ object AppUpdateManager {
             }
             val totalBytes = conn.contentLengthLong
             var downloaded = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(16 * 1024)
+            var lastNotifyTime = 0L
+            var lastReportedProgress = -1f
+            java.io.BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
+                java.io.BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { output ->
+                    val buffer = ByteArray(128 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
                         downloaded += read
                         if (totalBytes > 0L) {
-                            onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                            val progress = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotifyTime >= 120L || progress - lastReportedProgress >= 0.01f) {
+                                lastNotifyTime = now
+                                lastReportedProgress = progress
+                                onProgress(progress)
+                            }
                         }
                     }
                     output.flush()
@@ -343,15 +358,21 @@ object AppUpdateManager {
         }
     }
 
-    private fun openFollowingRedirects(initialUrl: String): HttpURLConnection {
+    private fun openFollowingRedirects(initialUrl: String, isBinary: Boolean = false): HttpURLConnection {
         var currentUrl = initialUrl
-        repeat(6) {
+        repeat(8) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 12_000
-                readTimeout = 20_000
+                connectTimeout = 15_000
+                readTimeout = if (isBinary) 45_000 else 20_000
+                useCaches = false
                 setRequestProperty("User-Agent", "AuroraProxy-Android")
-                setRequestProperty("Accept", "application/vnd.github+json, application/json")
+                if (isBinary) {
+                    setRequestProperty("Accept", "application/octet-stream, */*")
+                    setRequestProperty("Accept-Encoding", "identity")
+                } else {
+                    setRequestProperty("Accept", "application/vnd.github+json, application/json")
+                }
             }
             val code = conn.responseCode
             if (code in 301..308) {

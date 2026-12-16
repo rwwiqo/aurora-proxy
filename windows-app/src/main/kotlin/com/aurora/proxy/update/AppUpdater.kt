@@ -168,13 +168,19 @@ object AppUpdateManager {
         activeJob = scope.launch {
             val downloadResult = runCatching {
                 val updatesDir = File(DesktopPlatform.dataDir, "updates").apply { mkdirs() }
+                updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
                 val ext = if (release.apkUrl.endsWith(".msi", ignoreCase = true)) "msi" else "exe"
                 val targetFile = File(updatesDir, "aurora-proxy-${release.versionName}.$ext")
-                if (targetFile.exists()) targetFile.delete()
-                downloadFileWithProgress(release.apkUrl, targetFile) { progress ->
+                val partFile = File(updatesDir, "aurora-proxy-${release.versionName}.$ext.part")
+                downloadFileWithProgress(release.apkUrl, partFile) { progress ->
                     _state.update {
                         it.copy(status = UpdateStatus.Downloading(release, progress))
                     }
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
                 }
                 targetFile
             }
@@ -192,10 +198,17 @@ object AppUpdateManager {
     private fun launchInstaller(release: AppReleaseInfo, installerFile: File) {
         _state.update { it.copy(status = UpdateStatus.ReadyToInstall(release, installerFile)) }
         runCatching {
+            // Stop sing-box & system proxy so MSI can cleanly replace all files without locks
+            runCatching { com.aurora.proxy.vpn.AuroraVpnService.stop() }
             if (installerFile.name.endsWith(".msi", ignoreCase = true)) {
                 ProcessBuilder("msiexec", "/i", installerFile.absolutePath).start()
             } else {
                 ProcessBuilder(installerFile.absolutePath).start()
+            }
+            // Exit current app shortly after launching MSI so upgrade completes seamlessly
+            scope.launch {
+                kotlinx.coroutines.delay(500)
+                kotlin.system.exitProcess(0)
             }
         }.onFailure { err ->
             _state.update {
@@ -244,7 +257,7 @@ object AppUpdateManager {
     }
 
     private fun httpGetText(urlString: String): String {
-        val conn = openFollowingRedirects(urlString)
+        val conn = openFollowingRedirects(urlString, isBinary = false)
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
@@ -255,22 +268,30 @@ object AppUpdateManager {
     }
 
     private fun downloadFileWithProgress(urlString: String, target: File, onProgress: (Float) -> Unit) {
-        val conn = openFollowingRedirects(urlString)
+        val conn = openFollowingRedirects(urlString, isBinary = true)
         try {
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
             val totalBytes = conn.contentLengthLong
             var downloaded = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(16 * 1024)
+            var lastNotifyTime = 0L
+            var lastReportedProgress = -1f
+            java.io.BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
+                java.io.BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { output ->
+                    val buffer = ByteArray(128 * 1024)
                     while (true) {
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
                         downloaded += read
                         if (totalBytes > 0L) {
-                            onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                            val progress = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotifyTime >= 120L || progress - lastReportedProgress >= 0.01f) {
+                                lastNotifyTime = now
+                                lastReportedProgress = progress
+                                onProgress(progress)
+                            }
                         }
                     }
                     output.flush()
@@ -283,15 +304,21 @@ object AppUpdateManager {
         }
     }
 
-    private fun openFollowingRedirects(initialUrl: String): HttpURLConnection {
+    private fun openFollowingRedirects(initialUrl: String, isBinary: Boolean = false): HttpURLConnection {
         var currentUrl = initialUrl
-        repeat(6) {
+        repeat(8) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 12_000
-                readTimeout = 20_000
+                connectTimeout = 15_000
+                readTimeout = if (isBinary) 45_000 else 20_000
+                useCaches = false
                 setRequestProperty("User-Agent", "AuroraProxy-Windows")
-                setRequestProperty("Accept", "application/vnd.github+json, application/json")
+                if (isBinary) {
+                    setRequestProperty("Accept", "application/octet-stream, */*")
+                    setRequestProperty("Accept-Encoding", "identity")
+                } else {
+                    setRequestProperty("Accept", "application/vnd.github+json, application/json")
+                }
             }
             val code = conn.responseCode
             if (code in 301..308) {
