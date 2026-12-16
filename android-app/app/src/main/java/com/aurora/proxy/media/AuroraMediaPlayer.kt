@@ -438,16 +438,44 @@ object AuroraMediaController {
 
     private fun isMusicSession(ctrl: MediaController): Boolean {
         val pkg = ctrl.packageName.lowercase()
-        // Explicitly allow YouTube Music while excluding standard YouTube video app
-        if (pkg.contains("youtube.music")) return true
+        // Explicitly allow YouTube Music while excluding standard YouTube & modded YouTube apps
+        if (pkg.contains("youtube.music") || pkg.contains("apps.youtube.music")) return true
         val videoBlacklist = listOf(
             "musically", "tiktok", "trill",
-            "com.google.android.youtube",
+            "youtube", "revanced", "vanced", "newpipe", "libretube",
             "instagram", "facebook.katana", "snapchat",
-            "netflix", "twitch", "kinopoisk", "vimeo",
+            "netflix", "twitch", "kinopoisk", "vimeo", "rutube", "vkvideo", "vk.video", "kick",
             "mxtech", "videolan", "videoplayer", "gallery", "photos"
         )
         if (videoBlacklist.any { pkg.contains(it) }) return false
+
+        // For web browsers, reject non-square video thumbnails (YouTube 16:9, TikTok/Shorts 9:16)
+        // and explicit video site titles, while allowing square album art (SoundCloud, Yandex Music, VK, Spotify Web)
+        val browserTokens = listOf(
+            "chrome", "firefox", "mozilla", "opera", "edge", "brave", "vivaldi",
+            "sbrowser", "browser", "duckduckgo", "kiwi"
+        )
+        if (browserTokens.any { pkg.contains(it) }) {
+            val meta = ctrl.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().lowercase()
+            val artist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().lowercase()
+            if ((title.contains("youtube") && !title.contains("youtube music")) ||
+                title.contains("tiktok") || title.contains("#shorts") ||
+                artist == "youtube" || artist == "tiktok" || artist == "twitch"
+            ) {
+                return false
+            }
+            val thumb = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            if (thumb != null && !thumb.isRecycled && thumb.height > 0) {
+                val ratio = thumb.width.toFloat() / thumb.height.toFloat()
+                if (ratio > 1.22f || ratio < 0.82f) {
+                    return false
+                }
+            }
+        }
         return true
     }
 

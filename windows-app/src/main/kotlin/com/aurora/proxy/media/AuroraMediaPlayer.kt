@@ -305,11 +305,15 @@ object AuroraMediaController {
         ${'$'}ErrorActionPreference = 'SilentlyContinue'
 
         Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        Add-Type -AssemblyName System.Drawing
         Add-Type -AssemblyName PresentationCore
         Add-Type -AssemblyName WindowsBase
 
         ${'$'}asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
             ${'$'}_.Name -eq 'AsTask' -and ${'$'}_.GetParameters().Count -eq 1 -and ${'$'}_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+        })[0]
+        ${'$'}asStreamMethod = ([System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object {
+            ${'$'}_.Name -eq 'AsStream' -and ${'$'}_.GetParameters().Count -eq 1
         })[0]
         function AwaitOp(${'$'}op, ${'$'}resultType) {
             if (${'$'}null -eq ${'$'}op) { return ${'$'}null }
@@ -334,6 +338,7 @@ object AuroraMediaController {
         ${'$'}localTitle = ''
         ${'$'}localPlaying = ${'$'}false
         ${'$'}lastCoverKey = ''
+        ${'$'}thumbMetaCache = @{}
         ${'$'}running = ${'$'}true
 
         ${'$'}cmdQueue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
@@ -354,6 +359,69 @@ object AuroraMediaController {
         }).AddArgument(${'$'}cmdQueue)
         ${'$'}readerAsync = ${'$'}readerPs.BeginInvoke()
 
+        function Is-BrowserApp(${'$'}aid) {
+            return (${'$'}aid -like '*firefox*' -or ${'$'}aid -like '*308046b0af4a39cb*' -or ${'$'}aid -like '*mozilla*' -or
+                ${'$'}aid -like '*chrome*' -or ${'$'}aid -like '*msedge*' -or ${'$'}aid -like '*edge*' -or
+                ${'$'}aid -like '*opera*' -or ${'$'}aid -like '*brave*' -or ${'$'}aid -like '*vivaldi*' -or
+                ${'$'}aid -like '*yandex*browser*')
+        }
+
+        function Get-ThumbInfo(${'$'}key, ${'$'}thumbRef) {
+            if (${'$'}thumbMetaCache.ContainsKey(${'$'}key)) {
+                return ${'$'}thumbMetaCache[${'$'}key]
+            }
+            ${'$'}res = @{ b64 = ''; ratio = 1.0; hasImg = ${'$'}false }
+            if (${'$'}null -ne ${'$'}thumbRef -and ${'$'}null -ne ${'$'}asStreamMethod) {
+                try {
+                    ${'$'}stream = AwaitOp (${'$'}thumbRef.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+                    if (${'$'}null -ne ${'$'}stream) {
+                        ${'$'}netStream = ${'$'}asStreamMethod.Invoke(${'$'}null, @(${'$'}stream))
+                        ${'$'}ms = New-Object System.IO.MemoryStream
+                        ${'$'}netStream.CopyTo(${'$'}ms)
+                        ${'$'}bytes = ${'$'}ms.ToArray()
+                        if (${'$'}bytes.Length -gt 0 -and ${'$'}bytes.Length -lt 1500000) {
+                            ${'$'}ms.Position = 0
+                            try {
+                                ${'$'}img = [System.Drawing.Image]::FromStream(${'$'}ms)
+                                if (${'$'}img.Height -gt 0) {
+                                    ${'$'}res.ratio = [double]${'$'}img.Width / [double]${'$'}img.Height
+                                    ${'$'}res.hasImg = ${'$'}true
+                                }
+                                ${'$'}img.Dispose()
+                            } catch {}
+                            ${'$'}res.b64 = [Convert]::ToBase64String(${'$'}bytes)
+                        }
+                        ${'$'}ms.Dispose()
+                        ${'$'}netStream.Dispose()
+                    }
+                } catch {}
+            }
+            if (${'$'}thumbMetaCache.Count -gt 30) { ${'$'}thumbMetaCache.Clear() }
+            ${'$'}thumbMetaCache[${'$'}key] = ${'$'}res
+            return ${'$'}res
+        }
+
+        function Has-VideoBrowserWindow(${'$'}trackTitle) {
+            try {
+                ${'$'}procs = Get-Process firefox,chrome,msedge,opera,brave,vivaldi,browser -ErrorAction SilentlyContinue
+                ${'$'}tNorm = ('' + ${'$'}trackTitle).Trim().ToLowerInvariant()
+                ${'$'}prefix = if (${'$'}tNorm.Length -gt 12) { ${'$'}tNorm.Substring(0, 12) } else { ${'$'}tNorm }
+                foreach (${'$'}pr in ${'$'}procs) {
+                    ${'$'}wt = ('' + ${'$'}pr.MainWindowTitle).ToLowerInvariant()
+                    if (${'$'}wt -eq '') { continue }
+                    if (${'$'}prefix -ne '' -and ${'$'}wt.Contains(${'$'}prefix)) {
+                        if ((${'$'}wt -like '*- youtube*' -and ${'$'}wt -notlike '*youtube music*') -or
+                            ${'$'}wt -like '*tiktok*' -or ${'$'}wt -like '*twitch*' -or ${'$'}wt -like '*rutube*' -or
+                            ${'$'}wt -like '*vk видео*' -or ${'$'}wt -like '*vk video*' -or ${'$'}wt -like '*кинопоиск*' -or
+                            ${'$'}wt -like '*kinopoisk*' -or ${'$'}wt -like '*#shorts*') {
+                            return ${'$'}true
+                        }
+                    }
+                }
+            } catch {}
+            return ${'$'}false
+        }
+
         function Is-MusicSession(${'$'}s, ${'$'}props) {
             if (${'$'}null -eq ${'$'}s) { return ${'$'}false }
             try {
@@ -364,15 +432,28 @@ object AuroraMediaController {
                 }
             } catch {}
             ${'$'}aid = ('' + ${'$'}s.SourceAppUserModelId).ToLowerInvariant()
-            if (${'$'}aid -like '*tiktok*' -or ${'$'}aid -like '*vlc*' -or ${'$'}aid -like '*mpc-*' -or ${'$'}aid -like '*potplayer*' -or ${'$'}aid -like '*video*') {
+            if (${'$'}aid -like '*tiktok*' -or ${'$'}aid -like '*vlc*' -or ${'$'}aid -like '*mpc-*' -or
+                ${'$'}aid -like '*potplayer*' -or ${'$'}aid -like '*video*' -or ${'$'}aid -like '*twitch*' -or
+                ${'$'}aid -like '*netflix*' -or ${'$'}aid -like '*kinopoisk*') {
                 return ${'$'}false
             }
             if (${'$'}null -ne ${'$'}props) {
                 ${'$'}t = ('' + ${'$'}props.Title).ToLowerInvariant()
                 ${'$'}a = ('' + ${'$'}props.Artist).ToLowerInvariant()
                 if (${'$'}t -like '*tiktok*' -or ${'$'}a -like '*tiktok*') { return ${'$'}false }
-                if (${'$'}t -like '* - youtube' -and ${'$'}t -notlike '*youtube music*') { return ${'$'}false }
-                if (${'$'}a -eq 'youtube' -or ${'$'}a -eq 'tiktok') { return ${'$'}false }
+                if (${'$'}t -like '* - youtube*' -and ${'$'}t -notlike '*youtube music*') { return ${'$'}false }
+                if (${'$'}a -eq 'youtube' -or ${'$'}a -eq 'tiktok' -or ${'$'}a -eq 'twitch') { return ${'$'}false }
+
+                if (Is-BrowserApp ${'$'}aid) {
+                    if (Has-VideoBrowserWindow ${'$'}props.Title) { return ${'$'}false }
+                    ${'$'}tKey = "${'$'}aid|" + ('' + ${'$'}props.Title) + "|" + ('' + ${'$'}props.Artist)
+                    ${'$'}info = Get-ThumbInfo ${'$'}tKey ${'$'}props.Thumbnail
+                    # YouTube (16:9 ~1.78 / 4:3 ~1.33) & TikTok/Shorts (9:16 ~0.56) are non-square;
+                    # SoundCloud / Spotify / Yandex Music / VK Music / YouTube Music covers are square (~1.0)
+                    if (${'$'}info.hasImg -and (${'$'}info.ratio -gt 1.22 -or ${'$'}info.ratio -lt 0.82)) {
+                        return ${'$'}false
+                    }
+                }
             }
             return ${'$'}true
         }
@@ -402,22 +483,9 @@ object AuroraMediaController {
             return ${'$'}null
         }
 
-        function Read-ThumbBase64(${'$'}thumbRef) {
-            if (${'$'}null -eq ${'$'}thumbRef) { return '' }
-            try {
-                ${'$'}stream = AwaitOp (${'$'}thumbRef.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-                if (${'$'}null -eq ${'$'}stream) { return '' }
-                ${'$'}netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead(${'$'}stream)
-                ${'$'}ms = New-Object System.IO.MemoryStream
-                ${'$'}netStream.CopyTo(${'$'}ms)
-                ${'$'}bytes = ${'$'}ms.ToArray()
-                ${'$'}ms.Dispose()
-                ${'$'}netStream.Dispose()
-                if (${'$'}bytes.Length -gt 0 -and ${'$'}bytes.Length -lt 1500000) {
-                    return [Convert]::ToBase64String(${'$'}bytes)
-                }
-            } catch {}
-            return ''
+        function Read-ThumbBase64(${'$'}key, ${'$'}thumbRef) {
+            ${'$'}info = Get-ThumbInfo ${'$'}key ${'$'}thumbRef
+            return ${'$'}info.b64
         }
 
         function Friendly-AppName(${'$'}appId) {
@@ -595,10 +663,11 @@ object AuroraMediaController {
                         if (${'$'}posMs -gt ${'$'}durMs) { ${'$'}posMs = ${'$'}durMs }
                     }
                     ${'$'}srcName = Friendly-AppName ${'$'}s.SourceAppUserModelId
+                    ${'$'}rawAid = ('' + ${'$'}s.SourceAppUserModelId).ToLowerInvariant()
                     ${'$'}coverKey = "${'$'}title|${'$'}artist|${'$'}srcName"
                     ${'$'}coverB64 = ''
                     if (${'$'}coverKey -ne ${'$'}lastCoverKey -and ${'$'}null -ne ${'$'}props -and ${'$'}null -ne ${'$'}props.Thumbnail) {
-                        ${'$'}coverB64 = Read-ThumbBase64 ${'$'}props.Thumbnail
+                        ${'$'}coverB64 = Read-ThumbBase64 ("${'$'}rawAid|" + ${'$'}title + "|" + ${'$'}artist) ${'$'}props.Thumbnail
                         ${'$'}lastCoverKey = ${'$'}coverKey
                     }
                     Emit-State ${'$'}title ${'$'}artist ${'$'}playing ${'$'}posMs ${'$'}durMs ${'$'}srcName (${'$'}title -ne '' -or ${'$'}artist -ne '') ${'$'}coverB64
