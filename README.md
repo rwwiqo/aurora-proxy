@@ -9,6 +9,12 @@
 [![Core](https://img.shields.io/badge/core-Rust%20%2B%20sing--box-orange?style=flat-square)](#highlights)
 [![UI](https://img.shields.io/badge/UI-Jetpack%20Compose-7F52FF?style=flat-square)](#highlights)
 
+<br/>
+
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-.MSI-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/rwwiqo/aurora-proxy/releases/latest/download/Aurora.Proxy-0.3.0.msi)
+&nbsp;
+[![Download for Android](https://img.shields.io/badge/Download_for_Android-.APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/rwwiqo/aurora-proxy/releases/latest/download/app-release.apk)
+
 </div>
 
 ---
@@ -28,12 +34,12 @@ Aurora Proxy combines a native **Rust** core and **sing-box** networking engine 
 
 ## Download
 
-Get the latest installers from [**GitHub Releases**](https://github.com/rwwiqo/aurora-proxy/releases/latest):
-
-| Platform | Package | Requirements |
+| Platform | Direct Download | Requirements |
 | :--- | :--- | :--- |
-| **Windows** | `Aurora Proxy-0.3.0.msi` | Windows 10 / 11 (64-bit) |
-| **Android** | `app-release.apk` | Android 8.0+ (API 26+) |
+| **Windows** | [![Windows](https://img.shields.io/badge/Download-.MSI-0078D6?style=flat-square&logo=windows11&logoColor=white)](https://github.com/rwwiqo/aurora-proxy/releases/latest/download/Aurora.Proxy-0.3.0.msi) | Windows 10 / 11 (64-bit) |
+| **Android** | [![Android](https://img.shields.io/badge/Download-.APK-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/rwwiqo/aurora-proxy/releases/latest/download/app-release.apk) | Android 8.0+ (API 26+) |
+
+All versions are available on the [**Releases page**](https://github.com/rwwiqo/aurora-proxy/releases).
 
 ---
 
