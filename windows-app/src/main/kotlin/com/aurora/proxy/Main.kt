@@ -150,8 +150,8 @@ private object SingleInstance {
     }
 }
 
-fun main() {
-    if (!SingleInstance.acquireOrNotifyExisting()) {
+fun main(args: Array<String>) {
+    if ("--multi-instance" !in args && !SingleInstance.acquireOrNotifyExisting()) {
         return
     }
 
@@ -303,6 +303,7 @@ fun main() {
                 }
             }
             Item(if (isRu) "Выход" else "Quit") {
+                com.aurora.proxy.media.AuroraMediaController.shutdown()
                 AuroraVpnService.stop()
                 exitApplication()
             }

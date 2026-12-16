@@ -52,6 +52,17 @@
                 android:value="VPN service" />
         </service>
 
+        <!-- NotificationListenerService для встроенного мини-плеера (MediaSessionManager) -->
+        <service
+            android:name=".media.AuroraMediaListenerService"
+            android:label="Aurora Proxy Media"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- Receiver для встроенной установки APK через PackageInstaller.Session -->
         <receiver
             android:name=".update.UpdateInstallReceiver"

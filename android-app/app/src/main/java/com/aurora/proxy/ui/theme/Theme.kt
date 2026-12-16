@@ -192,7 +192,20 @@ data class AuroraVisualConfig(
     val rainbowBorder: Boolean = true,
     val showMascot: Boolean = true,
     val hapticsEnabled: Boolean = true,
-    val language: String = LANGUAGE_RU
+    val language: String = LANGUAGE_RU,
+    val hideIp: Boolean = false,
+    val playerEnabled: Boolean = false,
+    val playerSource: String = "system",
+    val playerAppFilter: String = "auto",
+    val playerLocalPath: String = "",
+    val playerLocalName: String = "",
+    val playerShowCover: Boolean = true,
+    val playerShowProgress: Boolean = true,
+    val playerCompact: Boolean = false,
+    val playerShowGlow: Boolean = true,
+    val playerAutoHide: Boolean = true,
+    val playerLoopLocal: Boolean = true,
+    val playerVolume: Float = 0.85f
 ) {
     val isRussian: Boolean get() = language != LANGUAGE_EN
 
@@ -251,6 +264,19 @@ data class AuroraVisualConfig(
         private const val KEY_SHOW_MASCOT = "show_mascot"
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_LANGUAGE = "language"
+        private const val KEY_HIDE_IP = "hide_ip"
+        private const val KEY_PLAYER_ENABLED = "player_enabled"
+        private const val KEY_PLAYER_SOURCE = "player_source"
+        private const val KEY_PLAYER_FILTER = "player_filter"
+        private const val KEY_PLAYER_LOCAL_PATH = "player_local_path"
+        private const val KEY_PLAYER_LOCAL_NAME = "player_local_name"
+        private const val KEY_PLAYER_SHOW_COVER = "player_show_cover"
+        private const val KEY_PLAYER_SHOW_PROGRESS = "player_show_progress"
+        private const val KEY_PLAYER_COMPACT = "player_compact"
+        private const val KEY_PLAYER_SHOW_GLOW = "player_show_glow"
+        private const val KEY_PLAYER_AUTO_HIDE = "player_auto_hide"
+        private const val KEY_PLAYER_LOOP_LOCAL = "player_loop_local"
+        private const val KEY_PLAYER_VOLUME = "player_volume"
         private const val KEY_SPLIT_TUNNEL = "net_split_tunnel"
         private const val KEY_SPLIT_DNS = "net_split_dns"
         private const val KEY_BYEDPI = "net_byedpi"
@@ -278,7 +304,20 @@ data class AuroraVisualConfig(
                 rainbowBorder = prefs.getBoolean(KEY_RAINBOW_BORDER, true),
                 showMascot = prefs.getBoolean(KEY_SHOW_MASCOT, true),
                 hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
-                language = resolvedLanguage
+                language = resolvedLanguage,
+                hideIp = prefs.getBoolean(KEY_HIDE_IP, false),
+                playerEnabled = prefs.getBoolean(KEY_PLAYER_ENABLED, false),
+                playerSource = prefs.getString(KEY_PLAYER_SOURCE, "system") ?: "system",
+                playerAppFilter = prefs.getString(KEY_PLAYER_FILTER, "auto") ?: "auto",
+                playerLocalPath = prefs.getString(KEY_PLAYER_LOCAL_PATH, "") ?: "",
+                playerLocalName = prefs.getString(KEY_PLAYER_LOCAL_NAME, "") ?: "",
+                playerShowCover = prefs.getBoolean(KEY_PLAYER_SHOW_COVER, true),
+                playerShowProgress = prefs.getBoolean(KEY_PLAYER_SHOW_PROGRESS, true),
+                playerCompact = prefs.getBoolean(KEY_PLAYER_COMPACT, false),
+                playerShowGlow = prefs.getBoolean(KEY_PLAYER_SHOW_GLOW, true),
+                playerAutoHide = prefs.getBoolean(KEY_PLAYER_AUTO_HIDE, true),
+                playerLoopLocal = prefs.getBoolean(KEY_PLAYER_LOOP_LOCAL, true),
+                playerVolume = prefs.getFloat(KEY_PLAYER_VOLUME, 0.85f).coerceIn(0f, 1f)
             )
         }
 
@@ -298,6 +337,19 @@ data class AuroraVisualConfig(
                 .putBoolean(KEY_SHOW_MASCOT, config.showMascot)
                 .putBoolean(KEY_HAPTICS, config.hapticsEnabled)
                 .putString(KEY_LANGUAGE, if (config.language == LANGUAGE_EN) LANGUAGE_EN else LANGUAGE_RU)
+                .putBoolean(KEY_HIDE_IP, config.hideIp)
+                .putBoolean(KEY_PLAYER_ENABLED, config.playerEnabled)
+                .putString(KEY_PLAYER_SOURCE, config.playerSource)
+                .putString(KEY_PLAYER_FILTER, config.playerAppFilter)
+                .putString(KEY_PLAYER_LOCAL_PATH, config.playerLocalPath)
+                .putString(KEY_PLAYER_LOCAL_NAME, config.playerLocalName)
+                .putBoolean(KEY_PLAYER_SHOW_COVER, config.playerShowCover)
+                .putBoolean(KEY_PLAYER_SHOW_PROGRESS, config.playerShowProgress)
+                .putBoolean(KEY_PLAYER_COMPACT, config.playerCompact)
+                .putBoolean(KEY_PLAYER_SHOW_GLOW, config.playerShowGlow)
+                .putBoolean(KEY_PLAYER_AUTO_HIDE, config.playerAutoHide)
+                .putBoolean(KEY_PLAYER_LOOP_LOCAL, config.playerLoopLocal)
+                .putFloat(KEY_PLAYER_VOLUME, config.playerVolume.coerceIn(0f, 1f))
             if (sync) {
                 editor.commit()
             } else {

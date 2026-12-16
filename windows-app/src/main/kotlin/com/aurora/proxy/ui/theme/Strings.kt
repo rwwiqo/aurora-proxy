@@ -257,6 +257,43 @@ class AuroraStrings(val isRu: Boolean = true) {
     )
     val suggestIdeaBtn = s("Посоветовать идею", "Suggest an idea")
     val emailCopied = s("Почта скопирована", "Email copied")
+
+    val playerTitle = s("Мини-плеер", "Mini Player")
+    val playerSub = s("Музыка на главном экране, источник и вид", "Home screen music widget, source & visuals")
+    val playerEnableTitle = s("Показывать на главном экране", "Show on home screen")
+    val playerEnableSub = s("Компактный плеер прямо над сервером", "Compact player above the server card")
+    val playerSourceSection = s("ИСТОЧНИК", "SOURCE")
+    val playerModeSystem = s("Перехват музыки", "Music sync")
+    val playerModeLocal = s("Свой файл", "Local file")
+    val playerSystemHint = s(
+        "Автоматически перехватывает играющие треки (Spotify, Яндекс, SoundCloud, Telegram и др.) во встроенный плеер, игнорируя видео из TikTok и YouTube",
+        "Automatically syncs playing music tracks (Spotify, Yandex, SoundCloud, Telegram, etc.) while filtering out TikTok & YouTube videos"
+    )
+    val playerPickFile = s("Выбрать .mp3 / .mp4 файл", "Choose .mp3 / .mp4 file")
+    val playerNoFileSelected = s("Файл не выбран", "No file selected")
+    val playerLoopTitle = s("Повтор трека", "Repeat track")
+    val playerLoopSub = s("Зациклить воспроизведение файла", "Loop local audio playback")
+    val playerVolumeTitle = s("Громкость", "Volume")
+    val playerVisualSection = s("ВИЗУАЛ И ПОВЕДЕНИЕ", "VISUALS & BEHAVIOR")
+    val playerAutoHideTitle = s("Авто-скрытие", "Auto-hide")
+    val playerAutoHideSub = s("Прятать плеер, когда музыка не играет", "Hide player when nothing is playing")
+    val playerShowCoverTitle = s("Обложка трека", "Album cover")
+    val playerShowCoverSub = s("Показывать миниатюру или иконку ноты", "Show artwork thumbnail or music badge")
+    val playerShowProgressTitle = s("Полоса прогресса", "Progress bar")
+    val playerShowProgressSub = s("Тонкая линия времени внизу плеера", "Thin timeline bar at the bottom")
+    val playerCompactTitle = s("Режим островка", "Island mode")
+    val playerCompactSub = s("Сворачивается в компактную пилюлю с эквалайзером и раскрывается по нажатию", "Collapses into a slim pill with equalizer and expands on tap")
+    val playerGlowTitle = s("Подсветка под тему", "Theme highlight")
+    val playerGlowSub = s("Мягкий акцентный контур при проигрывании", "Subtle themed accent glow while playing")
+    val playerNothingPlaying = s("Ничего не играет", "Nothing playing")
+    val playerStartMusicHint = s("Включите трек в плеере", "Start playback in your player")
+    val playerGrantAccess = s("Разрешить доступ к медиа", "Grant media access")
+    val playerGrantAccessSub = s(
+        "Нужен доступ к уведомлениям, чтобы видеть треки из Spotify, Яндекса и SoundCloud",
+        "Notification access is needed to read tracks from Spotify, Yandex & SoundCloud"
+    )
+    val playerOnBadge = s("Вкл", "On")
+    val playerOffBadge = s("Выкл", "Off")
 }
 
 val LocalStrings = staticCompositionLocalOf { AuroraStrings(true) }

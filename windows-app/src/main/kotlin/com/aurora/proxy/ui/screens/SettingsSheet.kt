@@ -87,10 +87,12 @@ import com.aurora.proxy.data.NetworkRouting
 import com.aurora.proxy.data.ProtectionConfig
 import com.aurora.proxy.data.SplitConfig
 import com.aurora.proxy.data.SplitMode
+import com.aurora.proxy.media.AuroraMediaController
 import com.aurora.proxy.ui.components.AuroraGlyph
 import com.aurora.proxy.ui.components.AuroraIcon
 import com.aurora.proxy.ui.components.AuroraSegmented
 import com.aurora.proxy.ui.components.LiquidGlassCard
+import com.aurora.proxy.ui.components.MusicNoteIcon
 import com.aurora.proxy.ui.components.SurfMascotFace
 import com.aurora.proxy.ui.theme.AuroraMotion
 import com.aurora.proxy.ui.theme.AuroraPalettes
@@ -124,13 +126,14 @@ fun SettingsSheet(
     recentLogs: List<String>,
     onVisualConfigChange: (AuroraVisualConfig) -> Unit,
     onNetworkFlagsChange: (NetworkToggleFlags) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    initialPage: Int = 0
 ) {
     val palette = LocalAuroraPalette.current
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var page by remember { mutableIntStateOf(0) }
+    var page by remember(initialPage) { mutableIntStateOf(initialPage) }
     var splitConfig by remember { mutableStateOf(NetworkRouting.loadSplit(context)) }
     var protectionConfig by remember { mutableStateOf(NetworkRouting.loadProtection(context)) }
 
@@ -192,6 +195,13 @@ fun SettingsSheet(
                         onDone = onDismiss
                     )
 
+                    3 -> PlayerSettingsPage(
+                        visualConfig = visualConfig,
+                        onVisualConfigChange = onVisualConfigChange,
+                        onBack = { page = 0 },
+                        onDone = onDismiss
+                    )
+
                     else -> SettingsMainPage(
                         visualConfig = visualConfig,
                         recentLogs = recentLogs,
@@ -203,6 +213,7 @@ fun SettingsSheet(
                         onProtectionChange = ::updateProtection,
                         onOpenSplit = { page = 1 },
                         onOpenAbout = { page = 2 },
+                        onOpenPlayer = { page = 3 },
                         onDismiss = onDismiss
                     )
                 }
@@ -223,6 +234,7 @@ private fun SettingsMainPage(
     onProtectionChange: (ProtectionConfig) -> Unit,
     onOpenSplit: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenPlayer: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalAuroraPalette.current
@@ -243,6 +255,7 @@ private fun SettingsMainPage(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -251,12 +264,12 @@ private fun SettingsMainPage(
                     text = strings.settingsTitle,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = palette.textPrimary
                 )
             }
-            TextButton(onClick = onDismiss) {
-                Text(strings.done, color = palette.accent)
-            }
+            DoneCheckButton(onClick = onDismiss)
         }
 
         LiquidGlassCard(shape = RoundedCornerShape(20.dp)) {
@@ -608,6 +621,71 @@ private fun SettingsMainPage(
             }
         }
 
+        LiquidGlassCard(
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.clickable { onOpenPlayer() }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MusicNoteIcon(color = palette.accentGlow, size = 16.dp)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Text(
+                            text = strings.playerTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        BetaBadge()
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (visualConfig.playerEnabled) palette.accent.copy(alpha = 0.22f)
+                                    else palette.glassBorder.copy(alpha = 0.16f)
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (visualConfig.playerEnabled) strings.playerOnBadge else strings.playerOffBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (visualConfig.playerEnabled) palette.accentGlow else palette.textSecondary
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.playerSub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                }
+                Text(
+                    text = "›",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.accentGlow
+                )
+            }
+        }
+
         val updateState by AppUpdateManager.state.collectAsState()
         LiquidGlassCard(
             shape = RoundedCornerShape(20.dp),
@@ -711,6 +789,197 @@ private fun SettingsMainPage(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun PlayerSettingsPage(
+    visualConfig: AuroraVisualConfig,
+    onVisualConfigChange: (AuroraVisualConfig) -> Unit,
+    onBack: () -> Unit,
+    onDone: () -> Unit
+) {
+    val palette = LocalAuroraPalette.current
+    val strings = LocalStrings.current
+    val context = LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        PageHeader(
+            title = strings.playerTitle,
+            onBack = onBack,
+            onDone = onDone,
+            badge = { BetaBadge() }
+        )
+
+        LiquidGlassCard(shape = RoundedCornerShape(22.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                SettingsSwitchRow(
+                    title = strings.playerEnableTitle,
+                    subtitle = strings.playerEnableSub,
+                    checked = visualConfig.playerEnabled,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(playerEnabled = it))
+                    }
+                )
+            }
+        }
+
+        SettingsLabel(strings.playerSourceSection)
+        LiquidGlassCard(shape = RoundedCornerShape(22.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AuroraSegmented(
+                    items = listOf(strings.playerModeSystem, strings.playerModeLocal),
+                    selectedIndex = if (visualConfig.playerSource == "local") 1 else 0,
+                    onSelect = { idx ->
+                        onVisualConfigChange(
+                            visualConfig.copy(playerSource = if (idx == 1) "local" else "system")
+                        )
+                    }
+                )
+
+                if (visualConfig.playerSource != "local") {
+                    Text(
+                        text = strings.playerSystemHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accent.copy(alpha = 0.18f))
+                            .border(1.dp, palette.accentGlow.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                AuroraMediaController.pickLocalMediaFile { path, name ->
+                                    val updated = visualConfig.copy(
+                                        playerEnabled = true,
+                                        playerSource = "local",
+                                        playerLocalPath = path,
+                                        playerLocalName = name
+                                    )
+                                    AuroraVisualConfig.save(context, updated, sync = true)
+                                    onVisualConfigChange(updated)
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = strings.playerPickFile,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentGlow
+                        )
+                    }
+                    Text(
+                        text = visualConfig.playerLocalName.ifBlank { strings.playerNoFileSelected },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = palette.textSecondary
+                    )
+                    SettingsDivider()
+                    SettingsSwitchRow(
+                        title = strings.playerLoopTitle,
+                        subtitle = strings.playerLoopSub,
+                        checked = visualConfig.playerLoopLocal,
+                        onCheckedChange = {
+                            onVisualConfigChange(visualConfig.copy(playerLoopLocal = it))
+                        }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${strings.playerVolumeTitle}: ${(visualConfig.playerVolume * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                            modifier = Modifier.width(120.dp)
+                        )
+                        Slider(
+                            value = visualConfig.playerVolume,
+                            onValueChange = {
+                                onVisualConfigChange(visualConfig.copy(playerVolume = it))
+                            },
+                            onValueChangeFinished = {
+                                AuroraVisualConfig.save(context, visualConfig, sync = true)
+                            },
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = palette.accent,
+                                inactiveTrackColor = palette.glassBorder.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        SettingsLabel(strings.playerVisualSection)
+        LiquidGlassCard(shape = RoundedCornerShape(22.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                SettingsSwitchRow(
+                    title = strings.playerAutoHideTitle,
+                    subtitle = strings.playerAutoHideSub,
+                    checked = visualConfig.playerAutoHide,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(playerAutoHide = it))
+                    }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = strings.playerCompactTitle,
+                    subtitle = strings.playerCompactSub,
+                    checked = visualConfig.playerCompact,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(playerCompact = it))
+                    }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = strings.playerShowCoverTitle,
+                    subtitle = strings.playerShowCoverSub,
+                    checked = visualConfig.playerShowCover,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(playerShowCover = it))
+                    }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = strings.playerShowProgressTitle,
+                    subtitle = strings.playerShowProgressSub,
+                    checked = visualConfig.playerShowProgress,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(playerShowProgress = it))
+                    }
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = strings.playerGlowTitle,
+                    subtitle = strings.playerGlowSub,
+                    checked = visualConfig.playerShowGlow,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(playerShowGlow = it))
+                    }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
     }
 }
 
@@ -883,13 +1152,34 @@ private fun SplitTunnelPage(
 }
 
 @Composable
+private fun BetaBadge(modifier: Modifier = Modifier) {
+    val palette = LocalAuroraPalette.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(palette.accentGlow.copy(alpha = 0.16f))
+            .border(0.8.dp, palette.accentGlow.copy(alpha = 0.42f), RoundedCornerShape(50))
+            .padding(horizontal = 7.dp, vertical = 1.5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "beta",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.accentGlow,
+            letterSpacing = 0.4.sp
+        )
+    }
+}
+
+@Composable
 private fun PageHeader(
     title: String,
     onBack: () -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    badge: (@Composable () -> Unit)? = null
 ) {
     val palette = LocalAuroraPalette.current
-    val strings = LocalStrings.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -898,8 +1188,9 @@ private fun PageHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             TextButton(
                 onClick = onBack,
@@ -911,11 +1202,48 @@ private fun PageHeader(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = palette.textPrimary
             )
+            if (badge != null) {
+                badge()
+            }
         }
-        TextButton(onClick = onDone) {
-            Text(strings.done, color = palette.accent)
+        DoneCheckButton(onClick = onDone)
+    }
+}
+
+@Composable
+internal fun DoneCheckButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAuroraPalette.current
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(18.dp)) {
+            val w = size.width
+            val h = size.height
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.16f, h * 0.52f)
+                lineTo(w * 0.42f, h * 0.78f)
+                lineTo(w * 0.86f, h * 0.24f)
+            }
+            drawPath(
+                path = path,
+                color = palette.accent,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = 2.2.dp.toPx(),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round
+                )
+            )
         }
     }
 }

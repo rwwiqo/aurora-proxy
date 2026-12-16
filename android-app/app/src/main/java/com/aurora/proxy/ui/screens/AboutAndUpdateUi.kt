@@ -164,19 +164,7 @@ fun AboutPage(
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onDone() }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = strings.done,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.accentGlow
-                )
-            }
+            DoneCheckButton(onClick = onDone)
         }
 
         Box(

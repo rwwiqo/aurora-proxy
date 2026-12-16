@@ -12,7 +12,7 @@ object AuroraCore {
     private fun loadNativeLibrary() {
         val outFile = File(DesktopPlatform.binDir, "aurora_jni.dll")
         val stampFile = File(DesktopPlatform.binDir, "aurora_jni.ver")
-        val expectedVer = "0.3.1"
+        val expectedVer = "0.5.0"
         val needExtract = !outFile.exists() || !stampFile.exists() ||
             runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
         if (needExtract) {

@@ -9,6 +9,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -88,10 +91,12 @@ import com.aurora.proxy.data.SubscriptionEntry
 import com.aurora.proxy.data.SubscriptionRepository
 import com.aurora.proxy.data.SubscriptionUserInfo
 import com.aurora.proxy.jni.AuroraCore
+import com.aurora.proxy.media.AuroraMediaController
 import com.aurora.proxy.ui.components.AuroraAmbientBackground
 import com.aurora.proxy.ui.components.AuroraGlyph
 import com.aurora.proxy.ui.components.AuroraIcon
 import com.aurora.proxy.ui.components.LiquidGlassCard
+import com.aurora.proxy.ui.components.MiniPlayerCard
 import com.aurora.proxy.ui.components.SurfMascotButton
 import com.aurora.proxy.ui.components.SurfMascotFace
 import com.aurora.proxy.ui.theme.AuroraMotion
@@ -166,6 +171,20 @@ fun HomeScreen(
 
     var showServerSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialPage by remember { mutableStateOf(0) }
+    val mediaState by AuroraMediaController.state.collectAsState()
+
+    LaunchedEffect(
+        visualConfig.playerEnabled,
+        visualConfig.playerSource,
+        visualConfig.playerAppFilter,
+        visualConfig.playerLocalPath,
+        visualConfig.playerLocalName,
+        visualConfig.playerLoopLocal,
+        visualConfig.playerVolume
+    ) {
+        AuroraMediaController.syncConfig(context, visualConfig)
+    }
     val lastToggleAtMs = remember { longArrayOf(0L) }
     var serverSearchQuery by remember { mutableStateOf("") }
     var selectedSubFilter by remember { mutableStateOf<String?>(null) }
@@ -775,89 +794,103 @@ fun HomeScreen(
                             }
 
                             if (activeIpPair != null) {
+                                val toggleHideIp: () -> Unit = {
+                                    val updated = visualConfig.copy(hideIp = !visualConfig.hideIp)
+                                    AuroraVisualConfig.save(context, updated, sync = true)
+                                    onVisualConfigChange(updated)
+                                }
                                 LiquidGlassCard(
                                     shape = RoundedCornerShape(50),
                                     rainbowHighlight = isVpnConnected && vpnIpInfo != null,
-                                    onClick = open2ip
+                                    onClick = toggleHideIp
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    Box(
+                                        modifier = Modifier.animateContentSize(
+                                            animationSpec = AuroraMotion.smoothTween(260)
+                                        ),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        if (isResolvingIp && isVpnConnected && vpnIpInfo == null) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(12.dp),
-                                                strokeWidth = 1.8.dp,
-                                                color = palette.accentGlow
-                                            )
-                                        }
                                         AnimatedContent(
-                                            targetState = activeIpPair,
+                                            targetState = visualConfig.hideIp,
                                             transitionSpec = {
-                                                (fadeIn(AuroraMotion.smoothTween(340)) +
-                                                    slideInVertically(AuroraMotion.smoothTween(340)) {
-                                                        if (isVpnConnected) it / 2 else -it / 2
-                                                    } +
-                                                    scaleIn(AuroraMotion.smoothTween(340), initialScale = 0.92f))
+                                                (fadeIn(AuroraMotion.smoothTween(240)) +
+                                                    scaleIn(AuroraMotion.smoothTween(240), initialScale = 0.88f))
                                                     .togetherWith(
-                                                        fadeOut(AuroraMotion.smoothTween(220)) +
-                                                            slideOutVertically(AuroraMotion.smoothTween(220)) {
-                                                                if (isVpnConnected) -it / 2 else it / 2
-                                                            }
+                                                        fadeOut(AuroraMotion.smoothTween(180)) +
+                                                            scaleOut(AuroraMotion.smoothTween(180), targetScale = 0.88f)
                                                     )
                                             },
-                                            label = "ipTransition"
-                                        ) { (flag, ip) ->
-                                            Text(
-                                                text = "$flag $ip",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = palette.textPrimary,
-                                                modifier = Modifier.widthIn(max = 170.dp)
-                                            )
+                                            label = "ipVisibilityToggle"
+                                        ) { isHidden ->
+                                            if (isHidden) {
+                                                Box(
+                                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    IpEyeIcon(
+                                                        color = palette.accentGlow,
+                                                        pupilColor = palette.accent
+                                                    )
+                                                }
+                                            } else {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    if (isResolvingIp && isVpnConnected && vpnIpInfo == null) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(12.dp),
+                                                            strokeWidth = 1.8.dp,
+                                                            color = palette.accentGlow
+                                                        )
+                                                    }
+                                                    AnimatedContent(
+                                                        targetState = activeIpPair,
+                                                        transitionSpec = {
+                                                            (fadeIn(AuroraMotion.smoothTween(340)) +
+                                                                slideInVertically(AuroraMotion.smoothTween(340)) {
+                                                                    if (isVpnConnected) it / 2 else -it / 2
+                                                                } +
+                                                                scaleIn(AuroraMotion.smoothTween(340), initialScale = 0.92f))
+                                                                .togetherWith(
+                                                                    fadeOut(AuroraMotion.smoothTween(220)) +
+                                                                        slideOutVertically(AuroraMotion.smoothTween(220)) {
+                                                                            if (isVpnConnected) -it / 2 else it / 2
+                                                                        }
+                                                                )
+                                                        },
+                                                        label = "ipTransition"
+                                                    ) { (flag, ip) ->
+                                                        Text(
+                                                            text = "$flag $ip",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            color = palette.textPrimary,
+                                                            modifier = Modifier.widthIn(max = 165.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            AnimatedVisibility(
-                                visible = isVpnConnected || tunnelReveal > 0.01f,
-                                enter = fadeIn(AuroraMotion.smoothTween(320)) + scaleIn(AuroraMotion.smoothTween(320), initialScale = 0.88f),
-                                exit = fadeOut(AuroraMotion.smoothTween(240)) + scaleOut(AuroraMotion.smoothTween(240), targetScale = 0.88f)
+                            LiquidGlassCard(
+                                shape = RoundedCornerShape(50),
+                                onClick = open2ip
                             ) {
-                                LiquidGlassCard(
-                                    shape = RoundedCornerShape(50),
-                                    onClick = if (isVpnConnected) ({ runTunnelTest() }) else null
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        if (isTestingTunnel) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(12.dp),
-                                                strokeWidth = 1.8.dp,
-                                                color = palette.accent
-                                            )
-                                        }
-                                        Text(
-                                            text = tunnelTestStatus ?: "⚡",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = when {
-                                                tunnelTestStatus == null -> palette.accentGlow
-                                                tunnelTestIsError -> MaterialTheme.colorScheme.error
-                                                else -> palette.accent
-                                            }
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "2ip",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    color = palette.accentGlow,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
                             }
                         }
                     }
@@ -875,6 +908,33 @@ fun HomeScreen(
                 }
 
                 Spacer(Modifier.weight(1f))
+
+                val showMiniPlayer = visualConfig.playerEnabled && (
+                    !visualConfig.playerAutoHide ||
+                        visualConfig.playerSource == "local" ||
+                        mediaState.hasSession ||
+                        mediaState.needsPermission
+                )
+                AnimatedVisibility(
+                    visible = showMiniPlayer,
+                    enter = expandVertically(AuroraMotion.smoothTween(280)) + fadeIn(AuroraMotion.smoothTween(240)),
+                    exit = shrinkVertically(AuroraMotion.smoothTween(220)) + fadeOut(AuroraMotion.smoothTween(180))
+                ) {
+                    MiniPlayerCard(
+                        state = mediaState,
+                        config = visualConfig,
+                        onPlayPause = { AuroraMediaController.togglePlayPause() },
+                        onNext = { AuroraMediaController.skipNext() },
+                        onPrevious = { AuroraMediaController.skipPrevious() },
+                        onSeek = { fraction -> AuroraMediaController.seekTo(fraction) },
+                        onGrantPermission = { AuroraMediaController.openPermissionSettings(context) },
+                        onOpenPlayerSettings = {
+                            settingsInitialPage = 3
+                            showSettingsSheet = true
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
 
                 val displayedError = actionError ?: serviceError ?: snapshotState.error
                 if (displayedError != null) {
@@ -1309,9 +1369,11 @@ fun HomeScreen(
             visualConfig = visualConfig,
             networkFlags = networkFlags,
             recentLogs = recentLogs,
+            initialPage = settingsInitialPage,
             onVisualConfigChange = { updated ->
                 val isSliderDrag = updated.glassOpacity != visualConfig.glassOpacity ||
-                    updated.ambientDensity != visualConfig.ambientDensity
+                    updated.ambientDensity != visualConfig.ambientDensity ||
+                    updated.playerVolume != visualConfig.playerVolume
                 AuroraVisualConfig.save(context, updated, sync = !isSliderDrag)
                 onVisualConfigChange(updated)
                 if (isVpnConnected) {
@@ -1328,7 +1390,10 @@ fun HomeScreen(
                 networkFlags = updated
                 AuroraVisualConfig.saveNetworkFlags(context, updated)
             },
-            onDismiss = { showSettingsSheet = false }
+            onDismiss = {
+                showSettingsSheet = false
+                settingsInitialPage = 0
+            }
         )
     }
 }
@@ -1497,6 +1562,42 @@ private fun ThemeStarBadge(
         drawPath(
             path = star,
             brush = Brush.linearGradient(listOf(accentGlow, accent))
+        )
+    }
+}
+
+@Composable
+private fun IpEyeIcon(
+    color: Color,
+    @Suppress("UNUSED_PARAMETER") pupilColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(width = 18.dp, height = 14.dp)) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val strokePx = 1.6.dp.toPx()
+
+        val eyePath = Path().apply {
+            moveTo(w * 0.08f, cy)
+            quadraticTo(cx, h * 0.06f, w * 0.92f, cy)
+            quadraticTo(cx, h * 0.94f, w * 0.08f, cy)
+            close()
+        }
+        drawPath(
+            path = eyePath,
+            color = color,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = strokePx,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                join = androidx.compose.ui.graphics.StrokeJoin.Round
+            )
+        )
+        drawCircle(
+            color = color,
+            radius = h * 0.19f,
+            center = Offset(cx, cy)
         )
     }
 }
