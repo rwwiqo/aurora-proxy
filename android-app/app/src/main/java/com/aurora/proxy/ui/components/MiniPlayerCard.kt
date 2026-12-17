@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -20,6 +19,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -29,14 +30,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,10 +56,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -64,10 +74,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.aurora.proxy.media.MediaPlayerState
 import com.aurora.proxy.ui.theme.AuroraMotion
 import com.aurora.proxy.ui.theme.AuroraVisualConfig
@@ -86,7 +100,8 @@ fun MiniPlayerCard(
     onGrantPermission: () -> Unit,
     onOpenPlayerSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    onSeek: (Float) -> Unit = {}
+    onSeek: (Float) -> Unit = {},
+    onExpand: (() -> Unit)? = null
 ) {
     val palette = LocalAuroraPalette.current
     val strings = LocalStrings.current
@@ -102,12 +117,16 @@ fun MiniPlayerCard(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
+    LaunchedEffect(state.hasSession, state.title, state.artist) {
+        isScrubbing = false
+    }
+
     val progressTarget = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val animatedProgress by animateFloatAsState(
         targetValue = progressTarget,
-        animationSpec = tween(durationMillis = 240, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 420, easing = LinearEasing),
         label = "playerProgress"
     )
     val displayedProgress = if (isScrubbing) scrubFraction else animatedProgress
@@ -125,7 +144,7 @@ fun MiniPlayerCard(
     }
     val animatedCorner by animateDpAsState(
         targetValue = if (isCollapsedPill) 26.dp else 20.dp,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
         label = "playerCorner"
     )
     val playBgColor by animateColorAsState(
@@ -141,43 +160,42 @@ fun MiniPlayerCard(
 
     Box(
         modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.BottomCenter
     ) {
         LiquidGlassCard(
-            modifier = Modifier
-                .then(
-                    if (isCollapsedPill) Modifier.widthIn(min = 190.dp, max = 310.dp)
-                    else Modifier.fillMaxWidth()
-                )
-                .animateContentSize(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
-                ),
             shape = RoundedCornerShape(animatedCorner),
             rainbowHighlight = config.playerShowGlow && state.isPlaying,
             onClick = when {
                 state.needsPermission -> onGrantPermission
                 !state.hasSession -> onOpenPlayerSettings
                 islandMode -> ({ islandExpanded = !islandExpanded })
-                else -> null
+                else -> onExpand
             }
         ) {
             AnimatedContent(
                 targetState = layoutMode,
+                contentAlignment = Alignment.Center,
                 transitionSpec = {
-                    (fadeIn(AuroraMotion.smoothTween(260)) +
-                        scaleIn(AuroraMotion.smoothTween(260), initialScale = 0.94f))
+                    (fadeIn(tween(240, delayMillis = 50)) +
+                        scaleIn(tween(280, easing = AuroraMotion.smooth), initialScale = 0.96f))
                         .togetherWith(
-                            fadeOut(AuroraMotion.smoothTween(160)) +
-                                scaleOut(AuroraMotion.smoothTween(160), targetScale = 0.96f)
+                            fadeOut(tween(150)) +
+                                scaleOut(tween(160), targetScale = 0.97f)
                         )
-                        .using(SizeTransform(clip = false))
+                        .using(
+                            SizeTransform(clip = true) { _, _ ->
+                                spring(dampingRatio = 0.88f, stiffness = 420f)
+                            }
+                        )
                 },
                 label = "playerLayoutMorph"
             ) { mode ->
                 when (mode) {
                     0 -> {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .widthIn(min = 190.dp, max = 300.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -579,6 +597,373 @@ private fun CoverBox(
 }
 
 @Composable
+fun ExpandedPlayerOverlay(
+    visible: Boolean,
+    state: MediaPlayerState,
+    config: AuroraVisualConfig,
+    onDismiss: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAuroraPalette.current
+    val strings = LocalStrings.current
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 100.dp.toPx() }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(visible) {
+        if (!visible) dragOffsetPx = 0f
+    }
+
+    val animatedDragOffset by animateFloatAsState(
+        targetValue = dragOffsetPx,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 500f),
+        label = "expandedPlayerDrag"
+    )
+
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(visible, state.hasSession, state.title, state.artist) {
+        isScrubbing = false
+    }
+
+    val progressTarget = if (state.durationMs > 0L) {
+        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = progressTarget,
+        animationSpec = tween(durationMillis = 420, easing = LinearEasing),
+        label = "expandedPlayerProgress"
+    )
+    val displayedProgress = if (isScrubbing) scrubFraction else animatedProgress
+    val displayedPositionMs = if (isScrubbing && state.durationMs > 0L) {
+        (state.durationMs * scrubFraction).toLong().coerceIn(0L, state.durationMs)
+    } else {
+        state.positionMs
+    }
+
+    val coverScale by animateFloatAsState(
+        targetValue = if (state.isPlaying) 1f else 0.92f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "expandedCoverScale"
+    )
+    val playBgColor by animateColorAsState(
+        targetValue = palette.accent.copy(alpha = if (state.isPlaying) 0.34f else 0.20f),
+        animationSpec = tween(260),
+        label = "expandedPlayBg"
+    )
+    val playBorderColor by animateColorAsState(
+        targetValue = palette.accentGlow.copy(alpha = if (state.isPlaying) 0.72f else 0.42f),
+        animationSpec = tween(260),
+        label = "expandedPlayBorder"
+    )
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(260)),
+            exit = fadeOut(tween(220))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+            )
+        }
+
+        AnimatedVisibility(
+            visible = visible,
+            enter = slideInVertically(
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(200)),
+            exit = slideOutVertically(
+                animationSpec = tween(240, easing = AuroraMotion.smooth),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(180)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            LiquidGlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .offset { IntOffset(0, animatedDragOffset.roundToInt().coerceAtLeast(0)) }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragOffsetPx > dismissThresholdPx) {
+                                    dragOffsetPx = 0f
+                                    currentOnDismiss()
+                                } else {
+                                    dragOffsetPx = 0f
+                                }
+                            },
+                            onDragCancel = { dragOffsetPx = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
+                            }
+                        )
+                    },
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                rainbowHighlight = config.playerShowGlow && state.isPlaying
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp)
+                        .padding(top = 12.dp, bottom = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(palette.textSecondary.copy(alpha = 0.42f))
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.accent.copy(alpha = 0.14f))
+                                .border(1.dp, palette.glassBorder.copy(alpha = 0.28f), RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            EqualizerBars(
+                                isPlaying = state.isPlaying,
+                                color = palette.accentGlow,
+                                barCount = 3,
+                                modifier = Modifier.size(width = 12.dp, height = 10.dp)
+                            )
+                            Text(
+                                text = state.sourceLabel.ifBlank { strings.playerTitle },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.accentGlow,
+                                maxLines = 1
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surface.copy(alpha = 0.45f))
+                                    .clickable {
+                                        onDismiss()
+                                        onOpenSettings()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "⚙",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surface.copy(alpha = 0.45f))
+                                    .clickable(onClick = onDismiss),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Box(
+                        modifier = Modifier.size(176.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(176.dp)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            palette.accent.copy(alpha = if (state.isPlaying) 0.30f else 0.14f),
+                                            Color.Transparent
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                        )
+                        Box(modifier = Modifier.scale(coverScale)) {
+                            CoverBox(
+                                state = state,
+                                size = 152.dp,
+                                corner = 22.dp
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    AnimatedContent(
+                        targetState = Triple(state.title, state.artist, state.album),
+                        transitionSpec = {
+                            fadeIn(tween(260)).togetherWith(fadeOut(tween(160)))
+                        },
+                        label = "expandedTrackMeta"
+                    ) { (trackTitle, artist, album) ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = trackTitle.ifBlank { strings.playerTitle },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                            )
+                            if (artist.isNotBlank()) {
+                                Text(
+                                    text = artist,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.accentGlow.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            if (album.isNotBlank()) {
+                                Text(
+                                    text = album,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.durationMs > 0L) {
+                        Spacer(Modifier.height(18.dp))
+                        PlayerSeekBar(
+                            progress = displayedProgress,
+                            isScrubbing = isScrubbing,
+                            trackHeight = 4.5.dp,
+                            touchHeight = 28.dp,
+                            alwaysShowThumb = true,
+                            onScrubStart = { frac ->
+                                isScrubbing = true
+                                scrubFraction = frac
+                            },
+                            onScrubChange = { frac ->
+                                scrubFraction = frac
+                            },
+                            onScrubEnd = { frac ->
+                                isScrubbing = false
+                                onSeek(frac)
+                            },
+                            onTapSeek = { frac ->
+                                onSeek(frac)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formatDurationMs(displayedPositionMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            Text(
+                                text = formatDurationMs(state.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PlayerTransportButton(size = 48.dp, onClick = onPrevious) {
+                            SkipIcon(color = palette.textPrimary, forward = false, size = 20.dp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(CircleShape)
+                                .background(playBgColor)
+                                .border(1.2.dp, playBorderColor, CircleShape)
+                                .clickable(onClick = onPlayPause),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedContent(
+                                targetState = state.isPlaying,
+                                transitionSpec = {
+                                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.72f))
+                                        .togetherWith(fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.72f))
+                                },
+                                label = "expandedPlayMorph"
+                            ) { playing ->
+                                PlayPauseIcon(
+                                    isPlaying = playing,
+                                    color = palette.accentGlow,
+                                    size = 24.dp
+                                )
+                            }
+                        }
+                        PlayerTransportButton(size = 48.dp, onClick = onNext) {
+                            SkipIcon(color = palette.textPrimary, forward = true, size = 20.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerSeekBar(
     progress: Float,
     isScrubbing: Boolean,
@@ -588,11 +973,16 @@ private fun PlayerSeekBar(
     onScrubChange: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
     onTapSeek: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    alwaysShowThumb: Boolean = false
 ) {
     val palette = LocalAuroraPalette.current
     var barWidthPx by remember { mutableFloatStateOf(1f) }
     var currentDragFrac by remember { mutableFloatStateOf(progress) }
+    val latestOnTap by rememberUpdatedState(onTapSeek)
+    val latestOnStart by rememberUpdatedState(onScrubStart)
+    val latestOnChange by rememberUpdatedState(onScrubChange)
+    val latestOnEnd by rememberUpdatedState(onScrubEnd)
 
     Box(
         modifier = modifier
@@ -603,7 +993,7 @@ private fun PlayerSeekBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                    onTapSeek(frac)
+                    latestOnTap(frac)
                 }
             }
             .pointerInput(Unit) {
@@ -611,25 +1001,29 @@ private fun PlayerSeekBar(
                     onDragStart = { offset ->
                         val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
                         currentDragFrac = frac
-                        onScrubStart(frac)
+                        latestOnStart(frac)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val frac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
                         currentDragFrac = frac
-                        onScrubChange(frac)
+                        latestOnChange(frac)
                     },
                     onDragEnd = {
-                        onScrubEnd(currentDragFrac)
+                        latestOnEnd(currentDragFrac)
                     },
                     onDragCancel = {
-                        onScrubEnd(currentDragFrac)
+                        latestOnEnd(currentDragFrac)
                     }
                 )
             },
         contentAlignment = Alignment.Center
     ) {
-        val visualHeight = if (isScrubbing) trackHeight + 1.5.dp else trackHeight
+        val visualHeight by animateDpAsState(
+            targetValue = if (isScrubbing) trackHeight + 1.5.dp else trackHeight,
+            animationSpec = tween(140),
+            label = "seekHeight"
+        )
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -657,12 +1051,12 @@ private fun PlayerSeekBar(
                 )
             }
 
-            if (isScrubbing) {
-                val thumbRadius = (hPx * 1.15f).coerceAtLeast(5.dp.toPx())
-                val cx = (size.width * clamped).coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius))
+            if (isScrubbing || alwaysShowThumb) {
+                val baseRadius = if (isScrubbing) (hPx * 1.15f).coerceAtLeast(6.dp.toPx()) else 5.dp.toPx()
+                val cx = (size.width * clamped).coerceIn(baseRadius, (size.width - baseRadius).coerceAtLeast(baseRadius))
                 drawCircle(
                     color = palette.accentGlow,
-                    radius = thumbRadius,
+                    radius = baseRadius,
                     center = Offset(cx, size.height / 2f)
                 )
             }

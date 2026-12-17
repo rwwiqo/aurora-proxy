@@ -1526,7 +1526,7 @@ private fun DrawScope.drawSurfikFace(
     val eyeOffsetX = unit * 0.21f
     val eyeWidth = unit * 0.132f
     val eyeHeight = unit * 0.305f
-    val eyeColor = lerp(palette.textPrimary, Color(0xFF07231A), conn)
+    val eyeColor = lerp(palette.textPrimary, Color(0xFF161618), conn)
 
     if (conn > 0.01f) {
         drawCircle(
@@ -1575,7 +1575,7 @@ private fun DrawScope.drawSurfikFace(
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        lerp(Color.White.copy(alpha = 0.99f), Color(0xFFEAFFF4), conn),
+                        lerp(Color.White.copy(alpha = 0.99f), Color(0xFFF5F5F7), conn),
                         eyeColor
                     ),
                     startY = c.y - h / 2f,

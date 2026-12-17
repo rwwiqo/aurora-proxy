@@ -220,6 +220,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.aurora.proxy.media.AuroraMediaController.setForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.aurora.proxy.media.AuroraMediaController.setForeground(false)
+    }
+
     private fun applyWindowThemeBackground(themeId: String) {
         val bgArgb = AuroraPalettes.byId(themeId).backgroundTop.toArgb()
         window.setBackgroundDrawable(bgArgb.toDrawable())

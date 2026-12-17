@@ -26,6 +26,7 @@ import javax.imageio.ImageIO
 data class MediaPlayerState(
     val title: String = "",
     val artist: String = "",
+    val album: String = "",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,

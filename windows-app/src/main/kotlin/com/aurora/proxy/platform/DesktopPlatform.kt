@@ -89,7 +89,98 @@ object DesktopPlatform {
         val raw = "${System.getProperty("user.name")}_${System.getenv("COMPUTERNAME") ?: "win"}_${dataDir.absolutePath}"
         return raw.hashCode().toUInt().toString(16)
     }
+
+    @Volatile
+    private var cachedWindowsApps: List<WindowsAppEntry>? = null
+
+    fun loadInstalledWindowsApps(forceRefresh: Boolean = false): List<WindowsAppEntry> {
+        if (!forceRefresh) {
+            cachedWindowsApps?.let { return it }
+        }
+        val script = """
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            ${'$'}winDir = [Environment]::GetFolderPath('Windows').ToLowerInvariant()
+            ${'$'}sh = New-Object -ComObject WScript.Shell
+            ${'$'}dirs = @("${'$'}env:APPDATA\Microsoft\Windows\Start Menu\Programs", "${'$'}env:ProgramData\Microsoft\Windows\Start Menu\Programs")
+            foreach (${'$'}d in ${'$'}dirs) {
+                if (-not (Test-Path ${'$'}d)) { continue }
+                Get-ChildItem -Path ${'$'}d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                    try {
+                        ${'$'}sc = ${'$'}sh.CreateShortcut(${'$'}_.FullName)
+                        ${'$'}t = ${'$'}sc.TargetPath
+                        if (-not ${'$'}t) { return }
+                        if (${'$'}t.ToLowerInvariant().EndsWith('\update.exe') -and ${'$'}sc.Arguments -match '--processStart\s+"?([^"\s]+)"?') {
+                            ${'$'}realName = ${'$'}Matches[1]
+                            ${'$'}found = Get-ChildItem -Path (Split-Path ${'$'}t) -Filter ${'$'}realName -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+                            if (${'$'}found) { ${'$'}t = ${'$'}found }
+                        }
+                        if (${'$'}t.ToLowerInvariant().EndsWith('.exe') -and -not ${'$'}t.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path ${'$'}t)) {
+                            Write-Output ("LNK`t" + ${'$'}_.BaseName + "`t" + ${'$'}t)
+                        }
+                    } catch {}
+                }
+            }
+            Get-Process -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.MainWindowHandle -ne 0 -and ${'$'}_.Path } | ForEach-Object {
+                ${'$'}p = ${'$'}_.Path
+                if (-not ${'$'}p.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path ${'$'}p)) {
+                    ${'$'}desc = ${'$'}_.MainModule.FileVersionInfo.FileDescription
+                    if (-not ${'$'}desc) { ${'$'}desc = ${'$'}_.ProcessName }
+                    Write-Output ("PROC`t" + ${'$'}desc + "`t" + ${'$'}p)
+                }
+            }
+        """.trimIndent()
+
+        val skipExeRegex = Regex(
+            """^(unins|uninstall|setup|install|updater|update|crash|helper|maintenance|redist|vcredist|aurora proxy).*""",
+            RegexOption.IGNORE_CASE
+        )
+        val byExe = LinkedHashMap<String, WindowsAppEntry>()
+        runCatching {
+            val proc = ProcessBuilder(
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script
+            ).redirectErrorStream(false).start()
+            val lines = proc.inputStream.bufferedReader(Charsets.UTF_8).readLines()
+            proc.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+            if (proc.isAlive) proc.destroyForcibly()
+
+            for (line in lines) {
+                val parts = line.split('\t')
+                if (parts.size < 3) continue
+                val kind = parts[0]
+                val rawLabel = parts[1].trim()
+                val exePath = parts[2].trim()
+                val exeFile = File(exePath)
+                val exeName = exeFile.name
+                if (!exeName.endsWith(".exe", ignoreCase = true)) continue
+                val baseName = exeName.removeSuffix(".exe").removeSuffix(".EXE")
+                if (skipExeRegex.matches(baseName) || skipExeRegex.matches(rawLabel)) continue
+                val key = exeName.lowercase(Locale.ROOT)
+                val label = rawLabel.ifBlank { baseName }
+                val existing = byExe[key]
+                if (existing == null || (kind == "LNK" && existing.label.equals(baseName, ignoreCase = true))) {
+                    byExe[key] = WindowsAppEntry(exeName = exeName, label = label, exePath = exePath)
+                }
+            }
+        }
+        val sorted = byExe.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+        if (sorted.isNotEmpty()) {
+            cachedWindowsApps = sorted
+        }
+        return sorted
+    }
 }
+
+data class WindowsAppEntry(
+    val exeName: String,
+    val label: String,
+    val exePath: String
+)
 
 class AppPrefs(name: String) {
     private val file = File(DesktopPlatform.prefsDir, "$name.json")

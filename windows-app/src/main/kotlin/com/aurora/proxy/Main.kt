@@ -215,9 +215,11 @@ fun main(args: Array<String>) {
 
     LaunchedEffect(Unit) {
         SingleInstance.startListening {
-            isWindowVisible = true
-            windowState.isMinimized = false
-            bringToFrontTrigger++
+            javax.swing.SwingUtilities.invokeLater {
+                isWindowVisible = true
+                windowState.isMinimized = false
+                bringToFrontTrigger++
+            }
         }
     }
 
@@ -277,7 +279,9 @@ fun main(args: Array<String>) {
                     }
                 }
                 Item(if (isRu) "Отключить (Disconnect)" else "Disconnect") {
-                    VpnManager.disconnect(context)
+                    trayScope.launch(Dispatchers.IO) {
+                        VpnManager.disconnect(context)
+                    }
                 }
             } else {
                 Item(if (isRu) "Подключить (Connect)" else "Connect") {

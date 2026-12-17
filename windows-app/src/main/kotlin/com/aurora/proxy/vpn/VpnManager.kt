@@ -236,13 +236,12 @@ object VpnManager {
                 })
             })
             put("inbounds", JSONArray().apply {
-                
-
                 put(JSONObject().apply {
                     put("type", "mixed")
                     put("tag", "mixed-in")
                     put("listen", "127.0.0.1")
                     put("listen_port", LOCAL_PROXY_PORT)
+                    put("set_system_proxy", true)
                 })
             })
             put("outbounds", JSONArray().apply {
@@ -255,7 +254,16 @@ object VpnManager {
                     put("tag", "direct")
                 })
             })
+            val splitProcesses = splitConfig.packages
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val hasSplitExclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.EXCLUDE && splitProcesses.isNotEmpty()
+            val hasSplitInclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.INCLUDE && splitProcesses.isNotEmpty()
+
             put("route", JSONObject().apply {
+                if (hasSplitExclude || hasSplitInclude) {
+                    put("find_process", true)
+                }
                 put("rules", JSONArray().apply {
                     put(JSONObject().apply { put("action", "sniff") })
                     put(JSONObject().apply {
@@ -266,14 +274,62 @@ object VpnManager {
                         put("ip_is_private", true)
                         put("outbound", "direct")
                     })
+                    put(JSONObject().apply {
+                        put("domain_suffix", JSONArray(listOf("local", "lan", "home.arpa", "internal", "localhost")))
+                        put("outbound", "direct")
+                    })
                     if (blockedDomains.isNotEmpty()) {
                         put(JSONObject().apply {
                             put("domain_suffix", JSONArray(blockedDomains))
                             put("action", "reject")
                         })
                     }
+                    when {
+                        hasSplitInclude -> {
+                            put(JSONObject().apply {
+                                put("process_name", JSONArray(splitProcesses))
+                                put("action", "resolve")
+                                put("server", "dns-remote")
+                                put("strategy", "prefer_ipv4")
+                            })
+                            put(JSONObject().apply {
+                                put("ip_is_private", true)
+                                put("outbound", "direct")
+                            })
+                            put(JSONObject().apply {
+                                put("process_name", JSONArray(splitProcesses))
+                                put("outbound", "proxy")
+                            })
+                        }
+                        hasSplitExclude -> {
+                            put(JSONObject().apply {
+                                put("process_name", JSONArray(splitProcesses))
+                                put("outbound", "direct")
+                            })
+                            put(JSONObject().apply {
+                                put("action", "resolve")
+                                put("server", "dns-remote")
+                                put("strategy", "prefer_ipv4")
+                            })
+                            put(JSONObject().apply {
+                                put("ip_is_private", true)
+                                put("outbound", "direct")
+                            })
+                        }
+                        else -> {
+                            put(JSONObject().apply {
+                                put("action", "resolve")
+                                put("server", "dns-remote")
+                                put("strategy", "prefer_ipv4")
+                            })
+                            put(JSONObject().apply {
+                                put("ip_is_private", true)
+                                put("outbound", "direct")
+                            })
+                        }
+                    }
                 })
-                put("final", "proxy")
+                put("final", if (hasSplitInclude) "direct" else "proxy")
                 put("auto_detect_interface", true)
                 put("default_domain_resolver", "dns-direct")
             })

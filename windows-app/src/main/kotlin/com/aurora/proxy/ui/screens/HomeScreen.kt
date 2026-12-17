@@ -90,6 +90,7 @@ import com.aurora.proxy.media.AuroraMediaController
 import com.aurora.proxy.ui.components.AuroraAmbientBackground
 import com.aurora.proxy.ui.components.AuroraGlyph
 import com.aurora.proxy.ui.components.AuroraIcon
+import com.aurora.proxy.ui.components.ExpandedPlayerOverlay
 import com.aurora.proxy.ui.components.LiquidGlassCard
 import com.aurora.proxy.ui.components.MiniPlayerCard
 import com.aurora.proxy.ui.components.SurfMascotButton
@@ -166,8 +167,15 @@ fun HomeScreen(
 
     var showServerSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showExpandedPlayer by remember { mutableStateOf(false) }
     var settingsInitialPage by remember { mutableStateOf(0) }
     val mediaState by AuroraMediaController.state.collectAsState()
+
+    LaunchedEffect(visualConfig.playerEnabled, visualConfig.playerCompact, mediaState.hasSession, mediaState.needsPermission) {
+        if (!visualConfig.playerEnabled || visualConfig.playerCompact || !mediaState.hasSession || mediaState.needsPermission) {
+            showExpandedPlayer = false
+        }
+    }
 
     LaunchedEffect(
         visualConfig.playerEnabled,
@@ -421,9 +429,11 @@ fun HomeScreen(
     LaunchedEffect(isConnectingLocal) {
         if (isConnectingLocal) {
             delay(20000)
-            if (isConnectingLocal && !isVpnConnected) {
+            if (isConnectingLocal) {
                 isConnectingLocal = false
-                actionError = strings.connectTimeout
+                if (!isVpnConnected) {
+                    actionError = strings.connectTimeout
+                }
             }
         }
     }
@@ -888,6 +898,11 @@ fun HomeScreen(
                         onNext = { AuroraMediaController.skipNext() },
                         onPrevious = { AuroraMediaController.skipPrevious() },
                         onSeek = { fraction -> AuroraMediaController.seekTo(fraction) },
+                        onExpand = {
+                            if (mediaState.hasSession && !mediaState.needsPermission && !visualConfig.playerCompact) {
+                                showExpandedPlayer = true
+                            }
+                        },
                         onGrantPermission = { AuroraMediaController.openPermissionSettings(context) },
                         onOpenPlayerSettings = {
                             settingsInitialPage = 3
@@ -1061,6 +1076,21 @@ fun HomeScreen(
                     )
                 }
             }
+
+            ExpandedPlayerOverlay(
+                visible = showExpandedPlayer,
+                state = mediaState,
+                config = visualConfig,
+                onDismiss = { showExpandedPlayer = false },
+                onPlayPause = { AuroraMediaController.togglePlayPause() },
+                onNext = { AuroraMediaController.skipNext() },
+                onPrevious = { AuroraMediaController.skipPrevious() },
+                onSeek = { fraction -> AuroraMediaController.seekTo(fraction) },
+                onOpenSettings = {
+                    settingsInitialPage = 3
+                    showSettingsSheet = true
+                }
+            )
         }
     }
 
@@ -1246,6 +1276,7 @@ fun HomeScreen(
                             shape = RoundedCornerShape(18.dp),
                             rainbowHighlight = isSelected,
                             onClick = {
+                                val wasSelected = isSelected
                                 AuroraCore.activate(originalIndex)
                                 SubscriptionRepository.saveSelectedServer(
                                     context = context,
@@ -1259,7 +1290,7 @@ fun HomeScreen(
                                 scope.launch(Dispatchers.IO) {
                                     AuroraCore.saveProfiles()
                                 }
-                                if (isVpnConnected) {
+                                if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
                                     requestConnect(originalIndex)
                                 }
                             }

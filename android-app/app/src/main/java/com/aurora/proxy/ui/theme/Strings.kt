@@ -55,53 +55,53 @@ class AuroraStrings(val isRu: Boolean = true) {
     val sectionSystem = s("СИСТЕМА", "SYSTEM")
     val accentColor = s("Акцент", "Accent")
     val mascotTitle = s("Живая кнопка подключения", "Live connect button")
-    val mascotSub = s("Глаза, формы, трюки и эффекты при переподключении", "Eyes, shapes, tricks and reconnect effects")
+    val mascotSub = s("Анимированный маскот, эмоции и эффекты при подключении", "Animated mascot, expressions and connection effects")
     val hapticsTitle = s("Виброотклик", "Haptic feedback")
     val hapticsSub = s("Лёгкая вибрация при нажатиях, подключении и трюках", "Subtle vibration on taps, connect and mascot tricks")
     val glassTitle = s("Прозрачность интерфейса", "Interface transparency")
-    val glassSub = s("Прозрачность стекла на карточках и панелях", "Glass transparency on cards and panels")
+    val glassSub = s("Уровень прозрачности карточек и панелей", "Transparency level of cards and panels")
     val rainbowTitle = s("Обводка", "Outline")
     val rainbowSub = s("Светящийся контур карточек и активных элементов", "Glowing outline around cards and active elements")
     val sectionProtection = s("БЛОКИРОВКА РЕКЛАМЫ И ЗАЩИТА", "AD & THREAT PROTECTION")
     val blockAdsTitle = s("Блокировать рекламу и трекеры", "Block ads & trackers")
     val blockAdsSub = s(
-        "Фильтрация рекламных и аналитических доменов во всех ядрах VPN на этом устройстве",
-        "Filters advertising and analytics domains across all VPN connections on this device"
+        "Блокирует рекламные и аналитические домены при включённом VPN",
+        "Blocks advertising and analytics domains while VPN is active"
     )
     val blockMalwareTitle = s("Защита от фишинга и вредоносных сайтов", "Phishing & malware protection")
     val blockMalwareSub = s(
-        "Блокирует фишинговые, мошеннические и вредоносные сайты независимо от блокировки рекламы",
-        "Blocks phishing, scam and malicious sites independently of ad blocking"
+        "Блокирует опасные и фишинговые сайты отдельно от блокировки рекламы",
+        "Blocks dangerous and phishing sites separately from ad blocking"
     )
     val protectionFootnote = s(
-        "Работает во всех подключениях VPN на этом устройстве. Настройки сохраняются локально и применяются при подключении.",
-        "Works across all VPN connections on this device. Settings are saved locally and apply on connect."
+        "Настройки сохраняются на устройстве и применяются при следующем подключении VPN.",
+        "Settings are saved on this device and apply on the next VPN connection."
     )
     val particlesTitle = s("Частицы", "Particles")
-    fun particlesSub(hz: Int) = s("Плавный живой фон · панель $hz Гц", "Smooth live background · $hz Hz panel")
+    fun particlesSub(hz: Int) = s("Плавная анимация на фоне · экран $hz Гц", "Smooth background animation · $hz Hz screen")
     val density = s("Плотность", "Density")
     val particleAurora = s("Сияние", "Aurora")
     val particleSnow = s("Снег", "Snow")
     val particleSakura = s("Сакура", "Sakura")
     val particleFrost = s("Иней", "Frost")
     val splitTunnelTitle = s("Раздельный туннель", "Split tunneling")
-    val splitTunnelSub = s("Какие приложения идут мимо VPN", "Choose apps that bypass the VPN")
+    val splitTunnelSub = s("Выбор приложений для работы через VPN или напрямую", "Choose which apps use the VPN or connect directly")
     val smartDnsTitle = s("Умный DNS", "Smart DNS")
     val smartDnsSub = s("Сервисы, которые открываются напрямую", "Services routed directly")
     val byeDpiTitle = s("ByeDPI", "ByeDPI")
     val byeDpiSub = s("Локальный обход DPI фрагментацией", "Local DPI bypass via fragmentation")
     val displayTitle = s("Экран", "Display")
     fun displayValue(hz: Int) = s("$hz Гц", "$hz Hz")
-    val displaySub = s("Фактическая частота обновления панели", "Actual display refresh rate")
+    val displaySub = s("Текущая частота обновления экрана", "Current screen refresh rate")
     val notifSettingsTitle = s("Уведомление VPN", "VPN notification")
     val notifSettingsSub = s(
-        "Разрешите уведомления, чтобы видеть статус и радужную рамку",
-        "Allow notifications to see the status and the rainbow frame"
+        "Нужно, чтобы показывать статус, скорость и кнопки управления VPN",
+        "Needed to show VPN status, speed and quick controls"
     )
     val backgroundTitle = s("Фоновая работа", "Background activity")
     val backgroundSub = s(
-        "Автозапуск и снятие ограничений батареи для стабильного туннеля",
-        "Autostart and no battery limits keep the tunnel alive"
+        "Снятие ограничений батареи, чтобы VPN не отключался в фоне",
+        "Disable battery limits so VPN stays active in the background"
     )
     val open = s("Открыть", "Open")
     val logsTitle = s("Журнал ядра", "Core log")
@@ -109,8 +109,8 @@ class AuroraStrings(val isRu: Boolean = true) {
     val choose = s("Выбрать", "Choose")
 
     val splitTunnelSheetSub = s(
-        "Отметьте приложения, которым не нужен туннель. Остальные пойдут через VPN без потери скорости.",
-        "Mark apps that do not need the tunnel. Everything else keeps using the VPN."
+        "Выберите режим и отметьте нужные приложения. Изменения применятся при переподключении.",
+        "Pick a mode and select apps. Changes apply on reconnect."
     )
     val modeAll = s("Всё через VPN", "All through VPN")
     val modeAllHint = s("Отмеченные приложения пойдут напрямую, мимо туннеля", "Marked apps bypass the tunnel")
@@ -263,11 +263,11 @@ class AuroraStrings(val isRu: Boolean = true) {
     val playerEnableTitle = s("Показывать на главном экране", "Show on home screen")
     val playerEnableSub = s("Компактный плеер прямо над сервером", "Compact player above the server card")
     val playerSourceSection = s("ИСТОЧНИК", "SOURCE")
-    val playerModeSystem = s("Перехват музыки", "Music sync")
+    val playerModeSystem = s("Системная музыка", "Music sync")
     val playerModeLocal = s("Свой файл", "Local file")
     val playerSystemHint = s(
-        "Автоматически перехватывает играющие треки (Spotify, Яндекс, SoundCloud, Telegram и др.) во встроенный плеер, игнорируя видео из TikTok и YouTube",
-        "Automatically syncs playing music tracks (Spotify, Yandex, SoundCloud, Telegram, etc.) while filtering out TikTok & YouTube videos"
+        "Показывает текущий трек из Spotify, Яндекса, SoundCloud, Telegram и других плееров, пропуская видео из TikTok и YouTube",
+        "Shows the current track from Spotify, Yandex, SoundCloud, Telegram and other players, skipping TikTok & YouTube videos"
     )
     val playerPickFile = s("Выбрать .mp3 / .mp4 файл", "Choose .mp3 / .mp4 file")
     val playerNoFileSelected = s("Файл не выбран", "No file selected")

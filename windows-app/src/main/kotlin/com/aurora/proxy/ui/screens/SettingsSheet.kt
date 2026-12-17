@@ -103,8 +103,13 @@ import com.aurora.proxy.ui.theme.LocalStrings
 import com.aurora.proxy.ui.theme.NetworkToggleFlags
 import com.aurora.proxy.update.AppUpdateManager
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.io.File
+import javax.swing.filechooser.FileSystemView
 import kotlin.math.roundToInt
 
 private data class InstalledApp(
@@ -112,6 +117,29 @@ private data class InstalledApp(
     val label: String,
     val icon: ImageBitmap?
 )
+
+private var cachedInstalledApps: List<InstalledApp>? = null
+
+private fun extractExeIcon(exePath: String): ImageBitmap? {
+    if (exePath.isBlank()) return null
+    val file = File(exePath)
+    if (!file.exists()) return null
+    return runCatching {
+        val fsv = FileSystemView.getFileSystemView()
+        val swingIcon = runCatching { fsv.getSystemIcon(file, 32, 32) }.getOrNull()
+            ?: fsv.getSystemIcon(file)
+            ?: return null
+        val w = swingIcon.iconWidth.coerceAtLeast(16)
+        val h = swingIcon.iconHeight.coerceAtLeast(16)
+        val img = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        swingIcon.paintIcon(null, g, 0, 0)
+        g.dispose()
+        img.toComposeImageBitmap()
+    }.getOrNull()
+}
 
 private data class SettingsCatalogState(
     val apps: List<InstalledApp> = emptyList(),
@@ -998,9 +1026,24 @@ private fun SplitTunnelPage(
     var catalog by remember { mutableStateOf(SettingsCatalogState()) }
 
     LaunchedEffect(Unit) {
-        catalog = withContext(Dispatchers.IO) {
-            SettingsCatalogState(apps = emptyList(), loading = false)
+        val loaded = withContext(Dispatchers.IO) {
+            cachedInstalledApps ?: DesktopPlatform.loadInstalledWindowsApps().map { entry ->
+                InstalledApp(
+                    packageName = entry.exeName,
+                    label = entry.label,
+                    icon = extractExeIcon(entry.exePath)
+                )
+            }.also { if (it.isNotEmpty()) cachedInstalledApps = it }
         }
+        val known = loaded.mapTo(HashSet()) { it.packageName }
+        val extras = config.packages
+            .filter { it.isNotBlank() && it !in known }
+            .map { InstalledApp(packageName = it, label = it.removeSuffix(".exe"), icon = null) }
+        val combined = (loaded + extras).sortedWith(
+            compareByDescending<InstalledApp> { it.packageName in config.packages }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
+        )
+        catalog = SettingsCatalogState(apps = combined, loading = false)
     }
 
     val filtered = remember(catalog.apps, query) {

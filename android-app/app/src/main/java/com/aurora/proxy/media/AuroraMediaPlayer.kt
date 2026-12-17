@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 data class MediaPlayerState(
     val title: String = "",
     val artist: String = "",
+    val album: String = "",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -55,6 +56,9 @@ object AuroraMediaController {
     private var localLoadedUri: String = ""
     private var lastCoverKey: String = ""
     private var cachedCover: ImageBitmap? = null
+    private var isInForeground: Boolean = true
+    private var lastBrowserSessionKey: String = ""
+    private var lastBrowserIsMusic: Boolean = true
 
     // Optimistic seek tracking so a stale PlaybackState poll doesn't snap the seekbar back
     private var pendingSeekPositionMs: Long = -1L
@@ -98,7 +102,29 @@ object AuroraMediaController {
                     updateSystemStateLocked(config)
                 }
 
-                ensurePollingLocked()
+                if (isInForeground) {
+                    ensurePollingLocked()
+                }
+            }
+        }
+    }
+
+    fun setForeground(inForeground: Boolean) {
+        scope.launch {
+            synchronized(lock) {
+                if (isInForeground == inForeground) return@launch
+                isInForeground = inForeground
+                val cfg = lastConfig
+                if (!inForeground) {
+                    stopPollingLocked()
+                } else if (cfg != null && cfg.playerEnabled) {
+                    if (cfg.playerSource == "local") {
+                        updateLocalStateLocked(cfg)
+                    } else {
+                        updateSystemStateLocked(cfg)
+                    }
+                    ensurePollingLocked()
+                }
             }
         }
     }
@@ -126,6 +152,7 @@ object AuroraMediaController {
                         if (playing) ctrl.transportControls.pause()
                         else ctrl.transportControls.play()
                     }
+                    scheduleQuickRefreshLocked()
                 }
             }
         }
@@ -144,6 +171,7 @@ object AuroraMediaController {
                 } else {
                     val ctrl = pickSystemControllerLocked() ?: return@launch
                     runCatching { ctrl.transportControls.skipToNext() }
+                    scheduleQuickRefreshLocked()
                 }
             }
         }
@@ -162,6 +190,7 @@ object AuroraMediaController {
                 } else {
                     val ctrl = pickSystemControllerLocked() ?: return@launch
                     runCatching { ctrl.transportControls.skipToPrevious() }
+                    scheduleQuickRefreshLocked()
                 }
             }
         }
@@ -203,7 +232,9 @@ object AuroraMediaController {
             context.contentResolver,
             "enabled_notification_listeners"
         ) ?: return false
-        return enabled.contains(context.packageName)
+        return enabled.split(':').any { entry ->
+            ComponentName.unflattenFromString(entry)?.packageName == context.packageName
+        }
     }
 
     fun openPermissionSettings(context: Context) {
@@ -276,14 +307,26 @@ object AuroraMediaController {
         localLoadedUri = ""
     }
 
+    private fun scheduleQuickRefreshLocked() {
+        scope.launch {
+            delay(160L)
+            synchronized(lock) {
+                val cfg = lastConfig ?: return@launch
+                if (isInForeground && cfg.playerEnabled && cfg.playerSource != "local") {
+                    updateSystemStateLocked(cfg)
+                }
+            }
+        }
+    }
+
     private fun ensurePollingLocked() {
-        if (pollJob?.isActive == true) return
+        if (!isInForeground || pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (isActive) {
                 var fastPoll = false
                 synchronized(lock) {
                     val cfg = lastConfig
-                    if (cfg != null && cfg.playerEnabled) {
+                    if (isInForeground && cfg != null && cfg.playerEnabled) {
                         if (cfg.playerSource == "local") {
                             updateLocalStateLocked(cfg)
                         } else {
@@ -292,7 +335,7 @@ object AuroraMediaController {
                         fastPoll = _state.value.isPlaying
                     }
                 }
-                delay(if (fastPoll) 250L else 550L)
+                delay(if (fastPoll) 500L else 1500L)
             }
         }
     }
@@ -369,6 +412,7 @@ object AuroraMediaController {
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
             ?: ""
+        val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
         val dur = (meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
         val playing = pb?.state == PlaybackState.STATE_PLAYING
         val now = SystemClock.elapsedRealtime()
@@ -417,6 +461,7 @@ object AuroraMediaController {
             MediaPlayerState(
                 title = title,
                 artist = artist,
+                album = album,
                 isPlaying = playing,
                 positionMs = pos,
                 durationMs = dur,
@@ -466,15 +511,22 @@ object AuroraMediaController {
             ) {
                 return false
             }
+            val sessionKey = "$pkg|$title|$artist"
+            if (sessionKey == lastBrowserSessionKey) {
+                return lastBrowserIsMusic
+            }
             val thumb = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            if (thumb != null && !thumb.isRecycled && thumb.height > 0) {
+            val ok = if (thumb != null && !thumb.isRecycled && thumb.height > 0) {
                 val ratio = thumb.width.toFloat() / thumb.height.toFloat()
-                if (ratio > 1.22f || ratio < 0.82f) {
-                    return false
-                }
+                ratio in 0.82f..1.22f
+            } else {
+                true
             }
+            lastBrowserSessionKey = sessionKey
+            lastBrowserIsMusic = ok
+            return ok
         }
         return true
     }

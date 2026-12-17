@@ -4,16 +4,17 @@ import com.aurora.proxy.platform.DesktopPlatform
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
-import java.net.URL
-import java.net.HttpURLConnection
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.net.Socket
+import java.net.URI
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
 object AuroraVpnService {
@@ -42,13 +43,13 @@ object AuroraVpnService {
     private var activePort: Int = VpnManager.LOCAL_PROXY_PORT
 
     private val lock = Any()
-    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     private val ansiRegex = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
 
     init {
         Runtime.getRuntime().addShutdownHook(Thread {
             runCatching {
-                disableWindowsSystemProxy()
+                disableWindowsSystemProxy(notify = true)
                 singBoxProcess?.destroyForcibly()
             }
         })
@@ -60,9 +61,8 @@ object AuroraVpnService {
 
     fun appendLog(message: String) {
         val clean = ansiRegex.replace(message, "")
-        val line = "[${timeFmt.format(Date())}] $clean"
-        val current = _recentLogsFlow.value
-        _recentLogsFlow.value = (current + line).takeLast(MAX_LOG_LINES)
+        val line = "[${LocalTime.now().format(timeFmt)}] $clean"
+        _recentLogsFlow.update { (it + line).takeLast(MAX_LOG_LINES) }
     }
 
     fun appendLog(tag: String, message: String, @Suppress("UNUSED_PARAMETER") err: Throwable? = null) {
@@ -78,17 +78,24 @@ object AuroraVpnService {
         localPort: Int = VpnManager.LOCAL_PROXY_PORT,
     ): Result<Unit> {
         synchronized(lock) {
-            stopInternal()
+            val hadPrevious = isConnected || singBoxProcess != null
+            stopInternal(notifyProxy = false)
+            killOrphanedSingBoxIfNeeded(localPort)
             clearError()
             activePort = localPort
             _activeServerNameFlow.value = serverName.takeIf { it.isNotBlank() } ?: serverHost
 
+            fun failEarly(msg: String): Result<Unit> {
+                _lastErrorFlow.value = msg
+                if (hadPrevious) notifyWindowsProxyChanged()
+                return Result.failure(IllegalStateException(msg))
+            }
+
             val singBoxExe = resolveSingBoxExecutable()
                 ?: run {
                     val msg = "Не найден sing-box.exe. Положите его в ${DesktopPlatform.binDir.absolutePath}"
-                    _lastErrorFlow.value = msg
                     appendLog("ERROR: $msg")
-                    return Result.failure(IllegalStateException(msg))
+                    return failEarly(msg)
                 }
 
             val configFile = File(DesktopPlatform.dataDir, "sing-box-config.json")
@@ -101,18 +108,25 @@ object AuroraVpnService {
                     .redirectErrorStream(true)
                     .start()
                 val checkOut = checkProc.inputStream.bufferedReader().readText()
-                val code = checkProc.waitFor()
+                val finished = checkProc.waitFor(5, TimeUnit.SECONDS)
+                if (!finished) {
+                    checkProc.destroyForcibly()
+                    val err = "sing-box check timed out"
+                    appendLog("CONFIG ERROR: $err")
+                    return failEarly(err)
+                }
+                val code = checkProc.exitValue()
                 if (code != 0) {
                     val err = checkOut.lines().lastOrNull { it.isNotBlank() } ?: "sing-box check failed ($code)"
-                    _lastErrorFlow.value = err
                     appendLog("CONFIG ERROR: $err")
-                    return Result.failure(IllegalStateException(err))
+                    return failEarly(err)
                 }
                 code
             }
             if (checkExit.isFailure) {
                 val ex = checkExit.exceptionOrNull()!!
                 _lastErrorFlow.value = ex.message
+                if (hadPrevious) notifyWindowsProxyChanged()
                 return Result.failure(ex)
             }
 
@@ -121,8 +135,8 @@ object AuroraVpnService {
                     .directory(DesktopPlatform.binDir)
                     .redirectErrorStream(true)
                 pb.environment().apply {
-                    put("GOGC", "30")
-                    put("GOMEMLIMIT", "32MiB")
+                    put("GOGC", "50")
+                    put("GOMEMLIMIT", "128MiB")
                 }
                 val proc = pb.start()
                 singBoxProcess = proc
@@ -143,7 +157,7 @@ object AuroraVpnService {
                             if (isConnected && code != null && code != 0) {
                                 _lastErrorFlow.value = "sing-box exited with code $code"
                             }
-                            disableWindowsSystemProxy()
+                            disableWindowsSystemProxy(notify = true)
                             isConnected = false
                             _isConnectedFlow.value = false
                             singBoxProcess = null
@@ -154,15 +168,22 @@ object AuroraVpnService {
                     start()
                 }
 
-                Thread.sleep(350)
+                val ready = waitForProxyReady(proc, localPort, timeoutMs = 3500L)
                 if (!proc.isAlive) {
                     val exit = proc.exitValue()
                     val msg = _recentLogsFlow.value.lastOrNull() ?: "sing-box failed to start (code $exit)"
+                    stopInternal()
                     _lastErrorFlow.value = msg
                     return Result.failure(IllegalStateException(msg))
                 }
+                if (!ready) {
+                    val msg = "sing-box did not open port 127.0.0.1:$localPort in time"
+                    stopInternal()
+                    _lastErrorFlow.value = msg
+                    appendLog("ERROR: $msg")
+                    return Result.failure(IllegalStateException(msg))
+                }
 
-                enableWindowsSystemProxy("127.0.0.1:$localPort")
                 isConnected = true
                 _isConnectedFlow.value = true
                 appendLog("Connected via Windows System Proxy (127.0.0.1:$localPort)")
@@ -182,21 +203,60 @@ object AuroraVpnService {
         }
     }
 
-    private fun stopInternal() {
-        disableWindowsSystemProxy()
+    private fun stopInternal(notifyProxy: Boolean = true) {
         val proc = singBoxProcess
         singBoxProcess = null
+        val hadProcess = proc != null
+        val wasConnected = isConnected
+        isConnected = false
+        _isConnectedFlow.value = false
         if (proc != null) {
             runCatching {
                 proc.destroy()
                 if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
                     proc.destroyForcibly()
+                    proc.waitFor(500, TimeUnit.MILLISECONDS)
                 }
             }
             appendLog("Disconnected")
         }
-        isConnected = false
-        _isConnectedFlow.value = false
+        if (hadProcess || wasConnected) {
+            disableWindowsSystemProxy(notify = notifyProxy)
+        }
+    }
+
+    private fun waitForProxyReady(proc: Process, port: Int, timeoutMs: Long): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            if (!proc.isAlive) return false
+            if (isPortListening(port)) return true
+            Thread.sleep(50)
+        }
+        return proc.isAlive && isPortListening(port)
+    }
+
+    private fun isPortListening(port: Int): Boolean {
+        return runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", port), 150)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun killOrphanedSingBoxIfNeeded(port: Int) {
+        if (!isPortListening(port)) return
+        val expectedExe = File(DesktopPlatform.binDir, "sing-box.exe").absolutePath
+        runCatching {
+            ProcessHandle.allProcesses().forEach { handle ->
+                val cmd = handle.info().command().orElse("")
+                if (cmd.equals(expectedExe, ignoreCase = true)) {
+                    appendLog("Stopping stale sing-box process (pid=${handle.pid()})")
+                    handle.destroyForcibly()
+                    runCatching { handle.onExit().get(1, TimeUnit.SECONDS) }
+                }
+            }
+        }
     }
 
     fun testActiveProxyLatency(isRu: Boolean): Result<Int> {
@@ -206,7 +266,7 @@ object AuroraVpnService {
         return try {
             val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", activePort))
             val start = System.nanoTime()
-            val conn = (URL("https://cp.cloudflare.com/generate_204").openConnection(proxy) as HttpURLConnection).apply {
+            val conn = (URI.create("https://cp.cloudflare.com/generate_204").toURL().openConnection(proxy) as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4500
                 readTimeout = 4500
@@ -228,19 +288,28 @@ object AuroraVpnService {
     private fun resolveSingBoxExecutable(): File? {
         val bundled = File(DesktopPlatform.binDir, "sing-box.exe")
         val stamp = File(DesktopPlatform.binDir, "sing-box.ver")
-        val expectedVer = "0.3.0"
+        val expectedVer = "1.14.9"
         val needExtract = !bundled.exists() || !stamp.exists() ||
             runCatching { stamp.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
         if (needExtract) {
             val resourceStream = AuroraVpnService::class.java.getResourceAsStream("/native/sing-box.exe")
             if (resourceStream != null) {
-                resourceStream.use { input ->
-                    bundled.outputStream().use { output ->
-                        input.copyTo(output, 8192)
+                val extracted = runCatching {
+                    val tmp = File(DesktopPlatform.binDir, "sing-box.exe.tmp")
+                    resourceStream.use { input ->
+                        tmp.outputStream().use { output ->
+                            input.copyTo(output, 16384)
+                        }
                     }
-                }
-                runCatching { stamp.writeText(expectedVer, Charsets.UTF_8) }
-                return bundled
+                    if (bundled.exists()) bundled.delete()
+                    if (!tmp.renameTo(bundled)) {
+                        tmp.copyTo(bundled, overwrite = true)
+                        tmp.delete()
+                    }
+                    stamp.writeText(expectedVer, Charsets.UTF_8)
+                    true
+                }.getOrDefault(false)
+                if (extracted && bundled.exists()) return bundled
             }
         }
         if (bundled.exists()) return bundled
@@ -256,22 +325,33 @@ object AuroraVpnService {
         return null
     }
 
-    private fun enableWindowsSystemProxy(proxyServer: String) {
+    private fun disableWindowsSystemProxy(notify: Boolean = true) {
         runCatching {
             val key = """HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"""
-            ProcessBuilder("reg", "add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f").start().waitFor()
-            ProcessBuilder("reg", "add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", proxyServer, "/f").start().waitFor()
-            ProcessBuilder(
-                "reg", "add", key, "/v", "ProxyOverride", "/t", "REG_SZ",
-                "/d", "localhost;127.*;10.*;172.16.*;192.168.*;<local>", "/f"
-            ).start().waitFor()
+            ProcessBuilder("reg", "add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f")
+                .start().waitFor(2, TimeUnit.SECONDS)
+        }
+        if (notify) {
+            notifyWindowsProxyChanged()
         }
     }
 
-    private fun disableWindowsSystemProxy() {
+    private fun notifyWindowsProxyChanged() {
         runCatching {
-            val key = """HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"""
-            ProcessBuilder("reg", "add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f").start().waitFor()
+            val script = """
+                Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinInet { [DllImport("wininet.dll", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength); }';
+                [WinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null;
+                [WinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
+            """.trimIndent().replace("\n", " ")
+            ProcessBuilder(
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                script
+            ).start().waitFor(3, TimeUnit.SECONDS)
         }
     }
 }

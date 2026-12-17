@@ -75,6 +75,7 @@ import io.nekohasekai.libbox.WIFIState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -123,8 +124,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         fun appendLog(line: String) {
             val clean = line.trim()
             if (clean.isEmpty()) return
-            val updated = (_recentLogsFlow.value + clean).takeLast(MAX_LOG_LINES)
-            _recentLogsFlow.value = updated
+            _recentLogsFlow.update { (it + clean).takeLast(MAX_LOG_LINES) }
         }
 
         fun clearLogs() {
@@ -186,6 +186,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         LinkedBlockingQueue(64),
         ThreadPoolExecutor.CallerRunsPolicy()
     ).apply { allowCoreThreadTimeOut(true) }
+    private val serviceExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "aurora-vpn-worker").apply { isDaemon = true }
+    }
     private val sessionGeneration = AtomicLong(0L)
     private val localeRu: Locale = Locale.forLanguageTag("ru")
 
@@ -231,6 +234,12 @@ class AuroraVpnService : VpnService(), PlatformInterface {
     private var lastSampleRx: Long = -1L
     private var lastSampleTimeMs: Long = 0L
 
+    @Volatile
+    private var cachedMascotBitmap: Bitmap? = null
+
+    @Volatile
+    private var lastNotificationKey: String? = null
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -239,7 +248,12 @@ class AuroraVpnService : VpnService(), PlatformInterface {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_REFRESH_NOTIFICATION) {
-            if (isConnected) updateNotification() else stopSelf()
+            if (isConnected) {
+                lastNotificationKey = null
+                updateNotification()
+            } else {
+                stopSelf()
+            }
             return START_STICKY
         }
 
@@ -267,13 +281,13 @@ class AuroraVpnService : VpnService(), PlatformInterface {
             _isConnectedFlow.value = false
             stopStatsTicker()
             scheduleResumeAfterPause()
-            Thread {
+            serviceExecutor.execute {
                 stopTunnel()
                 if (sessionGeneration.get() == gen) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
-            }.start()
+            }
             return START_NOT_STICKY
         }
 
@@ -284,13 +298,13 @@ class AuroraVpnService : VpnService(), PlatformInterface {
             _isConnectedFlow.value = false
             stopStatsTicker()
             clearSavedSession()
-            Thread {
+            serviceExecutor.execute {
                 stopTunnel()
                 if (sessionGeneration.get() == gen) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
-            }.start()
+            }
             return START_NOT_STICKY
         }
 
@@ -306,9 +320,19 @@ class AuroraVpnService : VpnService(), PlatformInterface {
             notifProtocol = intent?.getStringExtra("server_protocol").orEmpty()
             saveSession(configJson)
         } else {
-
-            configJson = loadSavedSession() ?: return START_NOT_STICKY
+            configJson = loadSavedSession()
+            if (configJson == null) {
+                startForegroundCompat()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
+
+        isConnected = false
+        _isConnectedFlow.value = false
+        stopStatsTicker()
+        lastNotificationKey = null
         notifPingMs = -1
         notifIp = ""
         txSpeedBps = 0L
@@ -319,11 +343,17 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         _lastErrorFlow.value = null
         clearLogs()
 
-        Thread {
+        val targetConfig = configJson
+        serviceExecutor.execute {
             synchronized(serviceLock) {
                 if (sessionGeneration.get() != gen) return@synchronized
                 try {
+                    val hadPrevious = commandServer != null || tunFd != null
                     closeResourcesLocked()
+                    if (hadPrevious) {
+                        runCatching { Thread.sleep(180) }
+                        if (sessionGeneration.get() != gen) return@synchronized
+                    }
 
                     if (!isLibboxSetup) {
                         val options = SetupOptions().apply {
@@ -349,7 +379,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                     val overrides = OverrideOptions().apply {
                         autoRedirect = false
                     }
-                    server.startOrReloadService(configJson, overrides)
+                    server.startOrReloadService(targetConfig, overrides)
 
                     if (sessionGeneration.get() != gen) {
                         closeResourcesLocked()
@@ -359,6 +389,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                     isConnected = true
                     connectedSinceMs = System.currentTimeMillis()
                     _isConnectedFlow.value = true
+                    lastNotificationKey = null
                     Log.i(TAG, "VPN started successfully")
                     startStatsTicker()
                     updateNotification()
@@ -402,7 +433,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                     }
                 }
             }
-        }.start()
+        }
 
         return START_STICKY
     }
@@ -414,13 +445,13 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         _isConnectedFlow.value = false
         stopStatsTicker()
         clearSavedSession()
-        Thread {
+        serviceExecutor.execute {
             stopTunnel()
             if (sessionGeneration.get() == gen) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-        }.start()
+        }
     }
 
     override fun onDestroy() {
@@ -430,9 +461,10 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         _isConnectedFlow.value = false
         stopStatsTicker()
         dnsExecutor.shutdownNow()
-        Thread {
+        serviceExecutor.execute {
             stopTunnel()
-        }.start()
+        }
+        serviceExecutor.shutdown()
         Log.i(TAG, "VpnService destroyed")
     }
 
@@ -447,22 +479,24 @@ class AuroraVpnService : VpnService(), PlatformInterface {
 
     private fun closeResourcesLocked() {
         unregisterNetworkCallback()
+        defaultInterfaceListener = null
+        lastReportedIfaceName = null
+        lastReportedIfaceIndex = -1
 
-        try {
-            commandServer?.closeService()
-            commandServer?.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error closing command server", e)
-        } finally {
-            commandServer = null
+        val server = commandServer
+        commandServer = null
+        if (server != null) {
+            runCatching { server.closeService() }
+                .onFailure { Log.e(TAG, "Error closing libbox service", it) }
+            runCatching { server.close() }
+                .onFailure { Log.e(TAG, "Error closing command server", it) }
         }
 
-        try {
-            tunFd?.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error closing TUN fd", e)
-        } finally {
-            tunFd = null
+        val fd = tunFd
+        tunFd = null
+        if (fd != null) {
+            runCatching { fd.close() }
+                .onFailure { Log.e(TAG, "Error closing TUN fd", it) }
         }
     }
 
@@ -1062,6 +1096,15 @@ class AuroraVpnService : VpnService(), PlatformInterface {
 
     private fun updateNotification() {
         runCatching {
+            val ru = isNotificationRussian()
+            val statsLine = if (isConnected) {
+                "${formatDuration(ru)} · ↑ ${formatSpeed(txSpeedBps, ru)}  ↓ ${formatSpeed(rxSpeedBps, ru)}"
+            } else {
+                if (ru) "Устанавливаем защищённый туннель…" else "Establishing secure tunnel…"
+            }
+            val key = "$isConnected|$ru|$notifServerName|$notifIp|$notifPingMs|$statsLine"
+            if (key == lastNotificationKey) return
+            lastNotificationKey = key
             notificationManager.notify(NOTIFICATION_ID, createNotification())
         }
     }
@@ -1095,7 +1138,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
             lastSampleRx = curRx
             lastSampleTimeMs = nowMs
             updateNotification()
-        }, 2L, 2L, TimeUnit.SECONDS)
+        }, 4L, 4L, TimeUnit.SECONDS)
     }
 
     private fun stopStatsTicker() {
@@ -1175,7 +1218,8 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         val switchLabel = if (ru) "Переключить" else "Switch"
         val disconnectLabel = if (ru) "Отключить" else "Disconnect"
 
-        val mascotBitmap = createMascotBitmap()
+        val mascotBitmap = cachedMascotBitmap?.takeIf { !it.isRecycled }
+            ?: createMascotBitmap().also { cachedMascotBitmap = it }
 
         val pauseAction = Notification.Action.Builder(
             null,

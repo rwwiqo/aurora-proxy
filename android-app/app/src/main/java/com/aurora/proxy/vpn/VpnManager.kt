@@ -278,12 +278,25 @@ object VpnManager {
                         put("ip_is_private", true)
                         put("outbound", "direct")
                     })
+                    put(JSONObject().apply {
+                        put("domain_suffix", JSONArray(listOf("local", "lan", "home.arpa", "internal", "localhost")))
+                        put("outbound", "direct")
+                    })
                     if (blockedDomains.isNotEmpty()) {
                         put(JSONObject().apply {
                             put("domain_suffix", JSONArray(blockedDomains))
                             put("action", "reject")
                         })
                     }
+                    put(JSONObject().apply {
+                        put("action", "resolve")
+                        put("server", "dns-remote")
+                        put("strategy", "prefer_ipv4")
+                    })
+                    put(JSONObject().apply {
+                        put("ip_is_private", true)
+                        put("outbound", "direct")
+                    })
                 })
                 put("final", "proxy")
                 put("auto_detect_interface", true)
