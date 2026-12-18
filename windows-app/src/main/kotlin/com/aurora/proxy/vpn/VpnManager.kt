@@ -482,8 +482,7 @@ object VpnManager {
         var password = param(params, "password")
 
         if ((method.isBlank() || password.isBlank()) && userInfo.isNotBlank()) {
-            val urlDecoded = urlDecode(userInfo)
-            val decoded = decodeBase64Any(urlDecoded) ?: urlDecoded
+            val decoded = decodeBase64Any(userInfo) ?: userInfo
             val parts = decoded.split(":", limit = 2)
             if (parts.size == 2) {
                 method = parts[0]
@@ -661,6 +660,8 @@ object VpnManager {
         if (!enabled) return null
 
         val sni = param(params, "sni")
+            .ifBlank { param(params, "serverName") }
+            .ifBlank { param(params, "server_name") }
             .ifBlank { param(params, "peer") }
             .ifBlank { param(params, "host") }
             .ifBlank { if (isIpLiteral(defaultHost)) "" else defaultHost }
@@ -722,7 +723,10 @@ object VpnManager {
                 val edMatch = Regex("""([?&])ed=(\d+)""").find(rawPath)
                 val maxEarlyData = edMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
                 val cleanPath = if (edMatch != null) {
-                    rawPath.replace(Regex("""[?&]ed=\d+"""), "").ifBlank { "/" }
+                    rawPath
+                        .replace(Regex("""\?ed=\d+&"""), "?")
+                        .replace(Regex("""[?&]ed=\d+"""), "")
+                        .ifBlank { "/" }
                 } else {
                     rawPath
                 }
@@ -788,7 +792,7 @@ object VpnManager {
     }
 
     private fun urlDecode(value: String): String {
-        return runCatching { java.net.URLDecoder.decode(value, StandardCharsets.UTF_8) }.getOrDefault(value)
+        return runCatching { java.net.URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8) }.getOrDefault(value)
     }
 
     private fun isIpLiteral(host: String): Boolean {

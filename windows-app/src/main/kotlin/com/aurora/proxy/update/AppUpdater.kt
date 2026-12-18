@@ -44,8 +44,8 @@ sealed interface UpdateStatus {
 
 @Immutable
 data class UpdateUiState(
-    val currentVersionName: String = "0.5.1",
-    val currentVersionCode: Long = 6L,
+    val currentVersionName: String = "0.5.2",
+    val currentVersionCode: Long = 7L,
     val status: UpdateStatus = UpdateStatus.Idle,
     val availableRelease: AppReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
@@ -65,8 +65,8 @@ object AppUpdateManager {
         initialized = true
         _state.update {
             it.copy(
-                currentVersionName = "0.5.1",
-                currentVersionCode = 6L
+                currentVersionName = "0.5.2",
+                currentVersionCode = 7L
             )
         }
     }

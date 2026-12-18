@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -120,6 +121,15 @@ private fun buildDiamondPath(): Path = Path().apply {
     close()
 }
 
+private fun buildStar4Path(): Path = Path().apply {
+    moveTo(0f, -1f)
+    quadraticTo(0.14f, -0.14f, 1f, 0f)
+    quadraticTo(0.14f, 0.14f, 0f, 1f)
+    quadraticTo(-0.14f, 0.14f, -1f, 0f)
+    quadraticTo(-0.14f, -0.14f, 0f, -1f)
+    close()
+}
+
 @Composable
 fun AuroraAmbientBackground(
     isConnected: Boolean,
@@ -170,6 +180,8 @@ fun AuroraAmbientBackground(
     }
     val petal = remember { buildPetalPath() }
     val diamond = remember { buildDiamondPath() }
+    val star4 = remember { buildStar4Path() }
+    val currentParticleType by rememberUpdatedState(config.particleType)
 
     val breeze = remember {
         val rng = Random(31)
@@ -207,10 +219,26 @@ fun AuroraAmbientBackground(
                 if (lastNanos != 0L) {
                     val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     tickTimeState.floatValue += dt
-                    for (p in particles) {
-                        p.y += p.speedY * dt
-                        p.angle = (p.angle + p.spinSpeed * dt) % 360f
-                        if (p.y > 1.07f) p.y = -0.07f
+                    when (currentParticleType) {
+                        "fireflies" -> {
+                            for (p in particles) {
+                                p.y -= p.speedY * 0.42f * dt
+                                if (p.y < -0.07f) p.y = 1.07f
+                            }
+                        }
+                        "stars" -> {
+                            for (p in particles) {
+                                p.y += p.speedY * 0.08f * dt
+                                if (p.y > 1.07f) p.y = -0.07f
+                            }
+                        }
+                        else -> {
+                            for (p in particles) {
+                                p.y += p.speedY * dt
+                                p.angle = (p.angle + p.spinSpeed * dt) % 360f
+                                if (p.y > 1.07f) p.y = -0.07f
+                            }
+                        }
                     }
                 }
                 lastNanos = nanos
@@ -372,18 +400,28 @@ fun AuroraAmbientBackground(
             )
 
             if (particles.isNotEmpty()) {
-                val particleColor = when (config.particleType) {
+                val particleType = config.particleType
+                val particleColor = when (particleType) {
                     "sakura" -> Color(0xFFFFB3D4)
                     "snow" -> Color(0xFFF2FDFF)
                     "ice_dust" -> Color(0xFFDDF8FF)
+                    "fireflies" -> Color(0xFFFFD86B)
+                    "stars" -> Color(0xFFFFF8E7)
                     else -> palette.particleTint
                 }
+                val fireflyHaloColor = Color(0xFFFFB732)
+                val fireflyCoreColor = Color(0xFFFFF7D6)
                 for (p in particles) {
-                    val px = ((p.x + sin(t * 0.8f + p.phase) * p.driftAmp) * w)
+                    val driftX = when (particleType) {
+                        "fireflies" -> (sin(t * 0.55f + p.phase) + 0.45f * cos(t * 0.31f + p.phase * 1.9f)) * p.driftAmp * 1.35f
+                        "stars" -> sin(t * 0.16f + p.phase) * p.driftAmp * 0.18f
+                        else -> sin(t * 0.8f + p.phase) * p.driftAmp
+                    }
+                    val px = ((p.x + driftX) * w)
                     val py = p.y * h
                     val twinkle = 0.55f + 0.45f * sin(t * 1.3f + p.phase * 2.1f)
                     val r = p.radius * density * 0.5f
-                    when (config.particleType) {
+                    when (particleType) {
                         "sakura" -> withTransform({
                             translate(px, py)
                             rotate(p.angle, pivot = Offset.Zero)
@@ -475,6 +513,55 @@ fun AuroraAmbientBackground(
                             radius = r * 3.2f
                         )
 
+                        "fireflies" -> {
+                            val rawPulse = 0.5f + 0.5f * sin(t * (0.95f + p.speedY * 14f) + p.phase * 1.7f)
+                            val pulse = 0.22f + 0.78f * rawPulse * rawPulse
+                            val a = (p.alpha * pulse).coerceIn(0f, 1f)
+                            val center = Offset(px, py)
+                            drawCircle(
+                                color = fireflyHaloColor.copy(alpha = a * 0.14f),
+                                radius = r * 4.2f,
+                                center = center
+                            )
+                            drawCircle(
+                                color = particleColor.copy(alpha = a * 0.34f),
+                                radius = r * 2.1f,
+                                center = center
+                            )
+                            drawCircle(
+                                color = fireflyCoreColor.copy(alpha = (a * 1.15f).coerceAtMost(0.95f)),
+                                radius = r * 0.72f,
+                                center = center
+                            )
+                        }
+
+                        "stars" -> {
+                            val rawSpark = 0.5f + 0.5f * sin(t * (1.4f + p.speedY * 22f) + p.phase * 2.7f)
+                            val spark = 0.28f + 0.72f * rawSpark * rawSpark
+                            val a = (p.alpha * spark).coerceIn(0f, 1f)
+                            val center = Offset(px, py)
+                            if (p.radius > 2.35f) {
+                                drawCircle(
+                                    color = palette.particleTint.copy(alpha = a * 0.20f),
+                                    radius = r * 2.4f,
+                                    center = center
+                                )
+                                val s = r * (1.9f + 0.45f * spark)
+                                withTransform({
+                                    translate(px, py)
+                                    scale(s, s, pivot = Offset.Zero)
+                                }) {
+                                    drawPath(star4, color = particleColor.copy(alpha = (a * 1.05f).coerceAtMost(0.95f)))
+                                }
+                            } else {
+                                drawCircle(
+                                    color = particleColor.copy(alpha = a * 0.92f),
+                                    radius = r * 0.62f,
+                                    center = center
+                                )
+                            }
+                        }
+
                         else -> {
                             drawCircle(
                                 color = particleColor.copy(alpha = p.alpha * twinkle),
@@ -498,6 +585,53 @@ fun AuroraAmbientBackground(
                                     cap = StrokeCap.Round
                                 )
                             }
+                        }
+                    }
+                }
+                if (particleType == "stars") {
+                    for (slot in 0 until 2) {
+                        val period = if (slot == 0) 8.6f else 13.4f
+                        val offset = if (slot == 0) 2.2f else 7.9f
+                        val duration = 0.72f
+                        val elapsed = t + offset
+                        val phaseTime = elapsed % period
+                        if (phaseTime < duration) {
+                            val cycleIdx = (elapsed / period).toInt()
+                            val progress = phaseTime / duration
+                            val env = sin(progress * PI.toFloat())
+                            val seed = cycleIdx * 37 + slot * 101
+                            val startX = (0.18f + ((seed * 29) % 72) / 100f) * w
+                            val startY = (0.05f + ((seed * 17) % 34) / 100f) * h
+                            val dirX = if (slot == 0) -1f else 1f
+                            val travelX = dirX * w * 0.34f
+                            val travelY = h * 0.19f
+                            val headX = startX + travelX * progress
+                            val headY = startY + travelY * progress
+                            val tailFrac = (0.28f * env).coerceAtLeast(0.04f)
+                            val tailX = headX - travelX * tailFrac
+                            val tailY = headY - travelY * tailFrac
+                            val meteorAlpha = 0.78f * env
+                            val tailBrush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    palette.accentGlow.copy(alpha = meteorAlpha * 0.45f),
+                                    Color.White.copy(alpha = meteorAlpha)
+                                ),
+                                start = Offset(tailX, tailY),
+                                end = Offset(headX, headY)
+                            )
+                            drawLine(
+                                brush = tailBrush,
+                                start = Offset(tailX, tailY),
+                                end = Offset(headX, headY),
+                                strokeWidth = 1.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = meteorAlpha),
+                                radius = 1.7.dp.toPx(),
+                                center = Offset(headX, headY)
+                            )
                         }
                     }
                 }

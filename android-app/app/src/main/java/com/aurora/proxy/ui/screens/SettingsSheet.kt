@@ -471,7 +471,9 @@ private fun SettingsMainPage(
                             "aurora" to strings.particleAurora,
                             "snow" to strings.particleSnow,
                             "sakura" to strings.particleSakura,
-                            "ice_dust" to strings.particleFrost
+                            "ice_dust" to strings.particleFrost,
+                            "fireflies" to strings.particleFireflies,
+                            "stars" to strings.particleStars
                         )
                         Row(
                             modifier = Modifier
@@ -551,6 +553,15 @@ private fun SettingsMainPage(
                         )
                     },
                     onOpen = onOpenSplit
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = strings.autoConnectTitle,
+                    subtitle = strings.autoConnectSub,
+                    checked = visualConfig.autoConnectOnLaunch,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(autoConnectOnLaunch = it))
+                    }
                 )
             }
         }

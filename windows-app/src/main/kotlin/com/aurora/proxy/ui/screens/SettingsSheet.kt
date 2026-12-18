@@ -20,11 +20,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -338,11 +339,11 @@ private fun SettingsMainPage(
         }
 
         SettingsLabel(strings.sectionLook)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AuroraPalettes.all.forEach { preset ->
                 val selected = visualConfig.themeId == preset.id
@@ -483,14 +484,17 @@ private fun SettingsMainPage(
                             "aurora" to strings.particleAurora,
                             "snow" to strings.particleSnow,
                             "sakura" to strings.particleSakura,
-                            "ice_dust" to strings.particleFrost
+                            "ice_dust" to strings.particleFrost,
+                            "fireflies" to strings.particleFireflies,
+                            "stars" to strings.particleStars
                         )
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(top = 4.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             particleOptions.forEach { (id, label) ->
                                 FilterChip(
@@ -563,6 +567,15 @@ private fun SettingsMainPage(
                         )
                     },
                     onOpen = onOpenSplit
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    title = strings.autoConnectTitle,
+                    subtitle = strings.autoConnectSub,
+                    checked = visualConfig.autoConnectOnLaunch,
+                    onCheckedChange = {
+                        onVisualConfigChange(visualConfig.copy(autoConnectOnLaunch = it))
+                    }
                 )
             }
         }

@@ -12,7 +12,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,8 +20,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -87,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.aurora.proxy.data.SubscriptionEntry
 import com.aurora.proxy.data.SubscriptionRepository
 import com.aurora.proxy.data.SubscriptionUserInfo
@@ -166,8 +169,10 @@ fun HomeScreen(
     var isLoading by remember { mutableStateOf(true) }
     var isRefreshingSub by remember { mutableStateOf(false) }
     var isPingingAll by remember { mutableStateOf(false) }
+    var isPickingBest by remember { mutableStateOf(false) }
     var isTestingTunnel by remember { mutableStateOf(false) }
     var isConnectingLocal by remember { mutableStateOf(false) }
+    var autoConnectAttempted by remember { mutableStateOf(false) }
     var tunnelTestStatus by remember { mutableStateOf<String?>(null) }
     var tunnelTestIsError by remember { mutableStateOf(false) }
 
@@ -202,6 +207,7 @@ fun HomeScreen(
     var savedSubUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var savedSubs by remember { mutableStateOf<List<SubscriptionEntry>>(emptyList()) }
     var sourceToSub by remember { mutableStateOf<Map<String, SubscriptionEntry>>(emptyMap()) }
+    var favoriteSources by remember { mutableStateOf(SubscriptionRepository.getFavoriteSources(context)) }
     var subUserInfo by remember { mutableStateOf<SubscriptionUserInfo?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var topBannerMessage by remember { mutableStateOf<String?>(null) }
@@ -239,8 +245,9 @@ fun HomeScreen(
                     val urls = SubscriptionRepository.getSavedSubscriptionUrls(context)
                     val subs = SubscriptionRepository.getSubscriptionEntries(context)
                     val map = SubscriptionRepository.getSourceToSubscriptionMap(context)
+                    val favs = SubscriptionRepository.getFavoriteSources(context)
                     val userInfo = SubscriptionRepository.getSubscriptionUserInfo(context)
-                    arrayOf<Any?>(parsed, urls, subs, map, userInfo)
+                    arrayOf<Any?>(parsed, urls, subs, map, userInfo, favs)
                 }
             }
             loaded
@@ -254,6 +261,8 @@ fun HomeScreen(
                     @Suppress("UNCHECKED_CAST")
                     sourceToSub = data[3] as Map<String, SubscriptionEntry>
                     subUserInfo = data[4] as SubscriptionUserInfo?
+                    @Suppress("UNCHECKED_CAST")
+                    favoriteSources = data[5] as Set<String>
                     isLoading = false
                 }
                 .onFailure { error ->
@@ -353,6 +362,66 @@ fun HomeScreen(
         }
     }
 
+    fun pickBestServer(candidates: List<Pair<Int, ProfileItem>>) {
+        val list = if (candidates.isNotEmpty()) candidates else snapshotState.profiles.mapIndexed { i, p -> i to p }
+        if (list.isEmpty() || isPickingBest || isPingingAll) return
+        isPickingBest = true
+        for ((_, p) in list) {
+            pingResults[p.id] = PingUiState.Checking
+        }
+
+        scope.launch {
+            val semaphore = Semaphore(6)
+            val measured = list.map { (idx, profile) ->
+                async(Dispatchers.IO) {
+                    val res = semaphore.withPermit {
+                        VpnManager.pingServer(profile.host, profile.port, profile.protocol, isRu = strings.isRu)
+                    }
+                    withContext(Dispatchers.Main) {
+                        pingResults[profile.id] = when (res) {
+                            is ServerPingResult.Reachable -> PingUiState.Ok(res.latencyMs, res.isUdpProbe)
+                            is ServerPingResult.Unreachable -> PingUiState.Error(res.reason)
+                        }
+                    }
+                    Triple(idx, profile, res)
+                }
+            }.awaitAll()
+
+            isPickingBest = false
+            val best = measured
+                .mapNotNull { (idx, profile, res) ->
+                    (res as? ServerPingResult.Reachable)?.let { Triple(idx, profile, it.latencyMs) }
+                }
+                .minByOrNull { it.third }
+
+            if (best != null) {
+                val (_, bestProfile, bestMs) = best
+                val currentIdx = snapshotState.profiles.indexOfFirst { it.id == bestProfile.id }
+                if (currentIdx !in snapshotState.profiles.indices) return@launch
+                val wasSelected = snapshotState.activeIndex == currentIdx
+                AuroraCore.activate(currentIdx)
+                SubscriptionRepository.saveSelectedServer(
+                    context = context,
+                    source = bestProfile.source,
+                    name = bestProfile.name,
+                    host = bestProfile.host,
+                    port = bestProfile.port
+                )
+                snapshotState = snapshotState.copy(activeIndex = currentIdx)
+                showServerSheet = false
+                topBannerMessage = strings.bestServerPicked(bestProfile.name, bestMs)
+                launch(Dispatchers.IO) {
+                    AuroraCore.saveProfiles()
+                }
+                if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
+                    requestConnect(currentIdx)
+                }
+            } else {
+                actionError = strings.noReachableServers
+            }
+        }
+    }
+
     fun refreshSubscription() {
         if (isRefreshingSub) return
         if (savedSubUrls.isEmpty()) {
@@ -431,7 +500,17 @@ fun HomeScreen(
     LaunchedEffect(pendingConnect, isLoading) {
         if (pendingConnect && !isLoading) {
             onPendingConnectHandled()
+            autoConnectAttempted = true
             if (snapshotState.profiles.isNotEmpty()) {
+                requestConnect(snapshotState.activeIndex ?: 0)
+            }
+        }
+    }
+
+    LaunchedEffect(isLoading, visualConfig.autoConnectOnLaunch) {
+        if (!isLoading && !autoConnectAttempted && visualConfig.autoConnectOnLaunch && !pendingConnect) {
+            autoConnectAttempted = true
+            if (!isVpnConnected && !isConnectingLocal && snapshotState.profiles.isNotEmpty()) {
                 requestConnect(snapshotState.activeIndex ?: 0)
             }
         }
@@ -484,11 +563,6 @@ fun HomeScreen(
         targetValue = if (isVpnConnected) palette.accent else palette.textSecondary,
         animationSpec = tween(520),
         label = "statusDot"
-    )
-    val tunnelReveal by animateFloatAsState(
-        targetValue = if (isVpnConnected) 1f else 0f,
-        animationSpec = tween(380),
-        label = "tunnelReveal"
     )
 
     LaunchedEffect(visualConfig.themeId, visualConfig.rainbowBorder, visualConfig.language, isVpnConnected) {
@@ -1126,6 +1200,9 @@ fun HomeScreen(
                 onNext = { AuroraMediaController.skipNext() },
                 onPrevious = { AuroraMediaController.skipPrevious() },
                 onSeek = { fraction -> AuroraMediaController.seekTo(fraction) },
+                onSeekBy = { deltaMs -> AuroraMediaController.seekBy(deltaMs) },
+                onVolumeChange = { frac -> AuroraMediaController.setVolume(frac) },
+                onCycleSleepTimer = { AuroraMediaController.cycleSleepTimer() },
                 onOpenSettings = {
                     settingsInitialPage = 3
                     showSettingsSheet = true
@@ -1179,6 +1256,8 @@ fun HomeScreen(
                                         AuroraCore.removeProfile(i)
                                     }
                                     AuroraCore.saveProfiles()
+                                    SubscriptionRepository.clearFavoriteSources(context)
+                                    favoriteSources = emptySet()
                                     pingResults.clear()
                                     reloadSnapshot()
                                     showServerSheet = false
@@ -1205,13 +1284,38 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                val filteredIndexed = remember(
+                    snapshotState.profiles,
+                    selectedSubFilter,
+                    sourceToSub,
+                    favoriteSources,
+                    serverSearchQuery
+                ) {
+                    val q = serverSearchQuery.trim()
+                    snapshotState.profiles.mapIndexed { idx, p -> idx to p }
+                        .filter { (_, p) ->
+                            val matchesSub = when (selectedSubFilter) {
+                                null -> true
+                                "__favorites__" -> p.source in favoriteSources
+                                "__manual__" -> p.source !in sourceToSub
+                                else -> sourceToSub[p.source]?.url == selectedSubFilter
+                            }
+                            val matchesQuery = q.isEmpty() ||
+                                p.name.contains(q, ignoreCase = true) ||
+                                p.protocol.contains(q, ignoreCase = true) ||
+                                p.host.contains(q, ignoreCase = true)
+                            matchesSub && matchesQuery
+                        }
+                        .sortedByDescending { (_, p) -> p.source in favoriteSources }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         onClick = { pingAllServers() },
-                        enabled = snapshotState.profiles.isNotEmpty() && !isPingingAll,
+                        enabled = snapshotState.profiles.isNotEmpty() && !isPingingAll && !isPickingBest,
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isPingingAll) {
@@ -1233,7 +1337,32 @@ fun HomeScreen(
                     }
                 }
 
-                if (savedSubs.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { pickBestServer(filteredIndexed) },
+                    enabled = snapshotState.profiles.isNotEmpty() && !isPickingBest && !isPingingAll,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = palette.accent.copy(alpha = 0.14f),
+                        contentColor = palette.accentGlow
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isPickingBest) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accentGlow
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = if (isPickingBest) strings.pickingBest else "✦ ${strings.pickBest}",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                val favCount = snapshotState.profiles.count { it.source in favoriteSources }
+                if (savedSubs.isNotEmpty() || favCount > 0) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1249,6 +1378,17 @@ fun HomeScreen(
                                 selectedLabelColor = palette.accentGlow
                             )
                         )
+                        if (favCount > 0) {
+                            FilterChip(
+                                selected = selectedSubFilter == "__favorites__",
+                                onClick = { selectedSubFilter = "__favorites__" },
+                                label = { Text("★ ${strings.favoritesChip} ($favCount)") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = palette.accent.copy(alpha = 0.22f),
+                                    selectedLabelColor = palette.accentGlow
+                                )
+                            )
+                        }
                         savedSubs.forEach { sub ->
                             FilterChip(
                                 selected = selectedSubFilter == sub.url,
@@ -1275,28 +1415,6 @@ fun HomeScreen(
                     }
                 }
 
-                val filteredIndexed = remember(
-                    snapshotState.profiles,
-                    selectedSubFilter,
-                    sourceToSub,
-                    serverSearchQuery
-                ) {
-                    val q = serverSearchQuery.trim()
-                    snapshotState.profiles.mapIndexed { idx, p -> idx to p }
-                        .filter { (_, p) ->
-                            val matchesSub = when (selectedSubFilter) {
-                                null -> true
-                                "__manual__" -> p.source !in sourceToSub
-                                else -> sourceToSub[p.source]?.url == selectedSubFilter
-                            }
-                            val matchesQuery = q.isEmpty() ||
-                                p.name.contains(q, ignoreCase = true) ||
-                                p.protocol.contains(q, ignoreCase = true) ||
-                                p.host.contains(q, ignoreCase = true)
-                            matchesSub && matchesQuery
-                        }
-                }
-
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1312,6 +1430,7 @@ fun HomeScreen(
                         val originalIndex = pair.first
                         val profile = pair.second
                         val isSelected = snapshotState.activeIndex == originalIndex
+                        val isFavorite = profile.source in favoriteSources
                         val pingState = pingResults[profile.id]
 
                         LiquidGlassCard(
@@ -1341,10 +1460,36 @@ fun HomeScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .padding(start = 8.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            favoriteSources = SubscriptionRepository.toggleFavoriteSource(
+                                                context,
+                                                profile.source
+                                            )
+                                            if (selectedSubFilter == "__favorites__" &&
+                                                snapshotState.profiles.none { it.source in favoriteSources }
+                                            ) {
+                                                selectedSubFilter = null
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isFavorite) "★" else "☆",
+                                        fontSize = 16.sp,
+                                        color = if (isFavorite) Color(0xFFF2C94C) else palette.textSecondary.copy(alpha = 0.65f)
+                                    )
+                                }
+
+                                Spacer(Modifier.width(4.dp))
+
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)

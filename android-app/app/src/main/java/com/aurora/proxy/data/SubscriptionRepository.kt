@@ -49,6 +49,7 @@ object SubscriptionRepository {
     private const val KEY_SELECTED_SERVER_SOURCE = "selected_server_source"
     private const val KEY_SELECTED_SERVER_NAME = "selected_server_name"
     private const val KEY_SELECTED_SERVER_HOST_PORT = "selected_server_host_port"
+    private const val KEY_FAVORITE_SOURCES = "favorite_server_sources"
 
     private const val ROLE_WORDS_PATTERN =
         "main|primary|default|reserve|reserved|secondary|backup|fallback|cascade|cascad|relay|bridge|chain|основной|резерв|резервный|бэкап"
@@ -445,7 +446,8 @@ object SubscriptionRepository {
 
         return when {
             looksLikeJson(decodedPayload) -> {
-                val count = importSingBoxJsonProfiles(decodedPayload)
+                val jsonResult = runCatching { importSingBoxJsonProfiles(decodedPayload) }
+                val count = jsonResult.getOrDefault(0)
                 if (count > 0) {
                     ImportSummary(
                         addedCount = count,
@@ -459,6 +461,7 @@ object SubscriptionRepository {
                     if (extracted.isNotBlank()) {
                         importUriSubscription(extracted, isUrlSubscription)
                     } else {
+                        jsonResult.getOrThrow()
                         ImportSummary(0, 0, 0, null, isUrlSubscription)
                     }
                 }
@@ -489,7 +492,7 @@ object SubscriptionRepository {
 
     private fun extractProxyUrisFromText(text: String): String {
         val uriRegex = Regex(
-            """(?:vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|hysteria|tuic|wireguard|wg|anytls|socks5|socks)://[^\s"'<>]+""",
+            """(?<![a-zA-Z0-9+.-])(?:vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|hysteria|tuic|wireguard|wg|anytls|socks5|socks)://[^\s"'<>]+""",
             RegexOption.IGNORE_CASE
         )
         return uriRegex.findAll(text)
@@ -501,7 +504,7 @@ object SubscriptionRepository {
     private fun importUriSubscription(payload: String, isUrlSubscription: Boolean): ImportSummary {
         val slashBeforeQueryOrHash = Regex("""(:[0-9]{1,5})/(?=[?#]|$)""")
         val schemePrefix = Regex("""^(?:vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|hysteria|tuic|wireguard|wg|anytls|socks5|socks)://""", RegexOption.IGNORE_CASE)
-        val schemeSplit = Regex("""(?<!^)(?=(?:vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|hysteria|tuic|wireguard|wg|anytls|socks5|socks)://)""", RegexOption.IGNORE_CASE)
+        val schemeSplit = Regex("""(?<!^)(?<![a-zA-Z0-9+.-])(?=(?:vless|vmess|trojan|ss|shadowsocks|hysteria2|hy2|hysteria|tuic|wireguard|wg|anytls|socks5|socks)://)""", RegexOption.IGNORE_CASE)
 
         val joinedLines = mutableListOf<String>()
         for (rawLine in payload.lineSequence()) {
@@ -1460,6 +1463,40 @@ object SubscriptionRepository {
             .commit()
     }
 
+    fun getFavoriteSources(context: Context): Set<String> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_FAVORITE_SOURCES, null) ?: return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i)
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    fun toggleFavoriteSource(context: Context, source: String): Set<String> {
+        if (source.isBlank()) return getFavoriteSources(context)
+        val updated = getFavoriteSources(context).toMutableSet()
+        if (!updated.remove(source)) {
+            updated.add(source)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_FAVORITE_SOURCES, JSONArray(updated.toList()).toString())
+            .apply()
+        return updated
+    }
+
+    fun clearFavoriteSources(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_FAVORITE_SOURCES)
+            .apply()
+    }
+
     fun restoreSelectedServer(context: Context): Int? {
         val snapshotJson = AuroraCore.snapshot().getOrNull() ?: return null
         val snapshot = runCatching { JSONObject(snapshotJson) }.getOrNull() ?: return null
@@ -1637,7 +1674,7 @@ object SubscriptionRepository {
         }
         val bytes = runCatching { Base64.decode(compact, flags) }.getOrNull() ?: return null
         val decoded = runCatching { String(bytes, StandardCharsets.UTF_8) }.getOrNull() ?: return null
-        val trimmed = decoded.trimStart()
+        val trimmed = decoded.trimStart { it.isWhitespace() || it == '\uFEFF' }
         return if (
             decoded.contains("://") ||
             trimmed.startsWith("{") ||
@@ -1704,6 +1741,9 @@ object SubscriptionRepository {
             try {
                 val res = fetchSubscriptionWithUserAgent(urlString, ua, hwid, osVersion, deviceModel)
                 val trimmed = res.body.trim()
+                if (trimmed.isEmpty()) {
+                    continue
+                }
                 val isHtml = trimmed.startsWith("<") && trimmed.contains("<html", ignoreCase = true)
                 if (isHtml && extractProxyUrisFromText(trimmed).isBlank()) {
                     fallbackHtml = res
@@ -1751,7 +1791,7 @@ object SubscriptionRepository {
                 }
                 val userInfo = connection.getHeaderField("Subscription-Userinfo")
                 val profileTitle = connection.getHeaderField("Profile-Title")
-                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                val body = connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
                 return FetchedSubscription(
                     body = body,
                     userInfoHeader = userInfo,

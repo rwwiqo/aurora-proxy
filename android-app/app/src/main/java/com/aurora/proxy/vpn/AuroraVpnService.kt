@@ -105,6 +105,14 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         var isConnected: Boolean = false
             private set
 
+        @Volatile
+        var isConnecting: Boolean = false
+            private set
+
+        @Volatile
+        var activeServerName: String = ""
+            private set
+
         private val _isConnectedFlow = MutableStateFlow(false)
         val isConnectedFlow: StateFlow<Boolean> = _isConnectedFlow.asStateFlow()
 
@@ -133,6 +141,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
 
         fun stop() {
             isConnected = false
+            isConnecting = false
             _isConnectedFlow.value = false
         }
 
@@ -237,6 +246,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
     @Volatile
     private var cachedMascotBitmap: Bitmap? = null
 
+    private val statsLock = Any()
+    @Volatile
+    private var isDestroyed = false
     @Volatile
     private var lastNotificationKey: String? = null
 
@@ -248,13 +260,14 @@ class AuroraVpnService : VpnService(), PlatformInterface {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_REFRESH_NOTIFICATION) {
-            if (isConnected) {
+            if (isConnected || isConnecting) {
                 lastNotificationKey = null
                 updateNotification()
+                return START_STICKY
             } else {
                 stopSelf()
+                return START_NOT_STICKY
             }
-            return START_STICKY
         }
 
         if (intent?.action == ACTION_SWITCH_SERVER) {
@@ -278,7 +291,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         if (intent?.action == ACTION_PAUSE_15M) {
             val gen = sessionGeneration.incrementAndGet()
             isConnected = false
+            isConnecting = false
             _isConnectedFlow.value = false
+            AuroraTileService.requestSync(this)
             stopStatsTicker()
             scheduleResumeAfterPause()
             serviceExecutor.execute {
@@ -295,7 +310,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
             val gen = sessionGeneration.incrementAndGet()
             cancelScheduledResume()
             isConnected = false
+            isConnecting = false
             _isConnectedFlow.value = false
+            AuroraTileService.requestSync(this)
             stopStatsTicker()
             clearSavedSession()
             serviceExecutor.execute {
@@ -315,6 +332,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         if (configJson != null) {
             notifServerName = intent?.getStringExtra("server_name")
                 ?.takeIf { it.isNotBlank() } ?: "Aurora Proxy"
+            activeServerName = notifServerName
             notifHost = intent?.getStringExtra("server_host").orEmpty()
             notifPort = intent?.getIntExtra("server_port", 0) ?: 0
             notifProtocol = intent?.getStringExtra("server_protocol").orEmpty()
@@ -327,10 +345,13 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            activeServerName = notifServerName
         }
 
         isConnected = false
+        isConnecting = true
         _isConnectedFlow.value = false
+        AuroraTileService.requestSync(this)
         stopStatsTicker()
         lastNotificationKey = null
         notifPingMs = -1
@@ -370,7 +391,7 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                     refreshPhysicalNetwork()
 
                     val server = Libbox.newCommandServer(
-                        AuroraCommandServerHandler(),
+                        AuroraCommandServerHandler { handleExternalServiceStop() },
                         this as PlatformInterface
                     )
                     server.start()
@@ -387,8 +408,11 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                     }
 
                     isConnected = true
+                    isConnecting = false
+                    activeServerName = notifServerName
                     connectedSinceMs = System.currentTimeMillis()
                     _isConnectedFlow.value = true
+                    AuroraTileService.requestSync(this@AuroraVpnService)
                     lastNotificationKey = null
                     Log.i(TAG, "VPN started successfully")
                     startStatsTicker()
@@ -427,7 +451,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
                         clearSavedSession()
                         closeResourcesLocked()
                         isConnected = false
+                        isConnecting = false
                         _isConnectedFlow.value = false
+                        AuroraTileService.requestSync(this@AuroraVpnService)
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
@@ -442,7 +468,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         super.onRevoke()
         val gen = sessionGeneration.incrementAndGet()
         isConnected = false
+        isConnecting = false
         _isConnectedFlow.value = false
+        AuroraTileService.requestSync(this)
         stopStatsTicker()
         clearSavedSession()
         serviceExecutor.execute {
@@ -456,9 +484,12 @@ class AuroraVpnService : VpnService(), PlatformInterface {
 
     override fun onDestroy() {
         super.onDestroy()
+        isDestroyed = true
         sessionGeneration.incrementAndGet()
         isConnected = false
+        isConnecting = false
         _isConnectedFlow.value = false
+        AuroraTileService.requestSync(this)
         stopStatsTicker()
         dnsExecutor.shutdownNow()
         serviceExecutor.execute {
@@ -468,10 +499,30 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         Log.i(TAG, "VpnService destroyed")
     }
 
+    private fun handleExternalServiceStop() {
+        val gen = sessionGeneration.incrementAndGet()
+        isConnected = false
+        isConnecting = false
+        _isConnectedFlow.value = false
+        AuroraTileService.requestSync(this)
+        stopStatsTicker()
+        clearSavedSession()
+        if (!serviceExecutor.isShutdown) {
+            serviceExecutor.execute {
+                stopTunnel()
+                if (sessionGeneration.get() == gen) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
+    }
+
     private fun stopTunnel() {
         stopStatsTicker()
         synchronized(serviceLock) {
             isConnected = false
+            isConnecting = false
             _isConnectedFlow.value = false
             closeResourcesLocked()
         }
@@ -729,20 +780,23 @@ class AuroraVpnService : VpnService(), PlatformInterface {
     }
 
     override fun findConnectionOwner(
-        uid: Int,
-        ownerPackage: String?,
-        protocol: Int,
-        remoteAddress: String?,
-        port: Int
+        ipProtocol: Int,
+        sourceAddress: String?,
+        sourcePort: Int,
+        destinationAddress: String?,
+        destinationPort: Int
     ): ConnectionOwner {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !remoteAddress.isNullOrBlank()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            !sourceAddress.isNullOrBlank() &&
+            !destinationAddress.isNullOrBlank()
+        ) {
             val foundUid = runCatching {
-                val src = InetAddress.getByName("127.0.0.1")
-                val dst = InetAddress.getByName(remoteAddress)
+                val src = InetAddress.getByName(sourceAddress)
+                val dst = InetAddress.getByName(destinationAddress)
                 connectivityManager.getConnectionOwnerUid(
-                    protocol,
-                    java.net.InetSocketAddress(src, 0),
-                    java.net.InetSocketAddress(dst, port)
+                    ipProtocol,
+                    java.net.InetSocketAddress(src, sourcePort),
+                    java.net.InetSocketAddress(dst, destinationPort)
                 )
             }.getOrDefault(android.os.Process.INVALID_UID)
             if (foundUid != android.os.Process.INVALID_UID) {
@@ -1110,38 +1164,47 @@ class AuroraVpnService : VpnService(), PlatformInterface {
     }
 
     private fun startStatsTicker() {
-        stopStatsTicker()
-        lastSampleTx = TrafficStats.getTotalTxBytes()
-        lastSampleRx = TrafficStats.getTotalRxBytes()
-        lastSampleTimeMs = SystemClock.elapsedRealtime()
-        val exec = Executors.newSingleThreadScheduledExecutor()
-        statsExecutor = exec
-        statsFuture = exec.scheduleWithFixedDelay({
-            if (!isConnected) return@scheduleWithFixedDelay
+        synchronized(statsLock) {
+            stopStatsTickerLocked()
+            if (isDestroyed) return
+            lastSampleTx = TrafficStats.getTotalTxBytes()
+            lastSampleRx = TrafficStats.getTotalRxBytes()
+            lastSampleTimeMs = SystemClock.elapsedRealtime()
+            val exec = Executors.newSingleThreadScheduledExecutor()
+            statsExecutor = exec
+            statsFuture = exec.scheduleWithFixedDelay({
+                if (!isConnected || isDestroyed) return@scheduleWithFixedDelay
 
-            if (powerManager?.isInteractive == false) return@scheduleWithFixedDelay
-            val nowMs = SystemClock.elapsedRealtime()
-            val curTx = TrafficStats.getTotalTxBytes()
-            val curRx = TrafficStats.getTotalRxBytes()
-            val dtMs = (nowMs - lastSampleTimeMs).coerceAtLeast(500L)
-            txSpeedBps = if (curTx >= 0 && lastSampleTx >= 0 && curTx >= lastSampleTx) {
-                ((curTx - lastSampleTx) * 1000L) / dtMs
-            } else {
-                0L
-            }
-            rxSpeedBps = if (curRx >= 0 && lastSampleRx >= 0 && curRx >= lastSampleRx) {
-                ((curRx - lastSampleRx) * 1000L) / dtMs
-            } else {
-                0L
-            }
-            lastSampleTx = curTx
-            lastSampleRx = curRx
-            lastSampleTimeMs = nowMs
-            updateNotification()
-        }, 4L, 4L, TimeUnit.SECONDS)
+                if (powerManager?.isInteractive == false) return@scheduleWithFixedDelay
+                val nowMs = SystemClock.elapsedRealtime()
+                val curTx = TrafficStats.getTotalTxBytes()
+                val curRx = TrafficStats.getTotalRxBytes()
+                val dtMs = (nowMs - lastSampleTimeMs).coerceAtLeast(500L)
+                txSpeedBps = if (curTx >= 0 && lastSampleTx >= 0 && curTx >= lastSampleTx) {
+                    ((curTx - lastSampleTx) * 1000L) / dtMs
+                } else {
+                    0L
+                }
+                rxSpeedBps = if (curRx >= 0 && lastSampleRx >= 0 && curRx >= lastSampleRx) {
+                    ((curRx - lastSampleRx) * 1000L) / dtMs
+                } else {
+                    0L
+                }
+                lastSampleTx = curTx
+                lastSampleRx = curRx
+                lastSampleTimeMs = nowMs
+                updateNotification()
+            }, 4L, 4L, TimeUnit.SECONDS)
+        }
     }
 
     private fun stopStatsTicker() {
+        synchronized(statsLock) {
+            stopStatsTickerLocked()
+        }
+    }
+
+    private fun stopStatsTickerLocked() {
         statsFuture?.cancel(true)
         statsFuture = null
         statsExecutor?.shutdownNow()
@@ -1443,7 +1506,9 @@ class AuroraVpnService : VpnService(), PlatformInterface {
     }
 }
 
-class AuroraCommandServerHandler : CommandServerHandler {
+class AuroraCommandServerHandler(
+    private val onServiceStop: () -> Unit = { AuroraVpnService.stop() }
+) : CommandServerHandler {
 
     companion object {
         private const val TAG = "AuroraCommandServerHandler"
@@ -1455,7 +1520,7 @@ class AuroraCommandServerHandler : CommandServerHandler {
 
     override fun serviceStop() {
         Log.i(TAG, "Service stop requested")
-        AuroraVpnService.stop()
+        onServiceStop()
     }
 
     override fun setSystemProxyEnabled(enabled: Boolean) {

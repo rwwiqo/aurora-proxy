@@ -149,6 +149,26 @@ object AuroraPalettes {
         auroraB = Color(0xFFFF6499)
     )
 
+    val AmberGold = AuroraPalette(
+        id = "amber",
+        colorNameRu = "Жёлтый",
+        colorNameEn = "Yellow",
+        accent = Color(0xFFF2C94C),
+        accentGlow = Color(0xFFFFE699),
+        accentDeep = Color(0xFFAD7E16),
+        backgroundTop = Color(0xFF171205),
+        backgroundMid = Color(0xFF241C08),
+        backgroundBottom = Color(0xFF33270C),
+        surface = Color(0xFF2B210B),
+        glassSurface = Color(0x9935290E),
+        glassBorder = Color(0x66FFE08A),
+        textPrimary = Color(0xFFFFFBF0),
+        textSecondary = Color(0xFFD6C8A3),
+        particleTint = Color(0xFFFFE082),
+        auroraA = Color(0xFFE8BC3A),
+        auroraB = Color(0xFFF59E42)
+    )
+
     val Cobalt = AuroraPalette(
         id = "cobalt",
         colorNameRu = "Синий",
@@ -175,6 +195,7 @@ object AuroraPalettes {
         SakuraBloom,
         VioletNebula,
         Sunset,
+        AmberGold,
         Cobalt
     )
 
@@ -194,6 +215,7 @@ data class AuroraVisualConfig(
     val hapticsEnabled: Boolean = true,
     val language: String = LANGUAGE_RU,
     val hideIp: Boolean = false,
+    val autoConnectOnLaunch: Boolean = false,
     val playerEnabled: Boolean = false,
     val playerSource: String = "system",
     val playerAppFilter: String = "auto",
@@ -265,6 +287,7 @@ data class AuroraVisualConfig(
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_LANGUAGE = "language"
         private const val KEY_HIDE_IP = "hide_ip"
+        private const val KEY_AUTO_CONNECT = "auto_connect_on_launch"
         private const val KEY_PLAYER_ENABLED = "player_enabled"
         private const val KEY_PLAYER_SOURCE = "player_source"
         private const val KEY_PLAYER_FILTER = "player_filter"
@@ -281,7 +304,7 @@ data class AuroraVisualConfig(
         private const val KEY_SPLIT_DNS = "net_split_dns"
         private const val KEY_BYEDPI = "net_byedpi"
 
-        private val VALID_PARTICLE_TYPES = setOf("aurora", "snow", "sakura", "ice_dust")
+        private val VALID_PARTICLE_TYPES = setOf("aurora", "snow", "sakura", "ice_dust", "fireflies", "stars")
 
         fun load(context: Context): AuroraVisualConfig {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -306,6 +329,7 @@ data class AuroraVisualConfig(
                 hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
                 language = resolvedLanguage,
                 hideIp = prefs.getBoolean(KEY_HIDE_IP, false),
+                autoConnectOnLaunch = prefs.getBoolean(KEY_AUTO_CONNECT, false),
                 playerEnabled = prefs.getBoolean(KEY_PLAYER_ENABLED, false),
                 playerSource = prefs.getString(KEY_PLAYER_SOURCE, "system") ?: "system",
                 playerAppFilter = prefs.getString(KEY_PLAYER_FILTER, "auto") ?: "auto",
@@ -338,6 +362,7 @@ data class AuroraVisualConfig(
                 .putBoolean(KEY_HAPTICS, config.hapticsEnabled)
                 .putString(KEY_LANGUAGE, if (config.language == LANGUAGE_EN) LANGUAGE_EN else LANGUAGE_RU)
                 .putBoolean(KEY_HIDE_IP, config.hideIp)
+                .putBoolean(KEY_AUTO_CONNECT, config.autoConnectOnLaunch)
                 .putBoolean(KEY_PLAYER_ENABLED, config.playerEnabled)
                 .putString(KEY_PLAYER_SOURCE, config.playerSource)
                 .putString(KEY_PLAYER_FILTER, config.playerAppFilter)

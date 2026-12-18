@@ -3,8 +3,12 @@ package com.aurora.proxy.media
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -27,6 +31,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.math.roundToInt
 
 @Immutable
 data class MediaPlayerState(
@@ -39,7 +47,9 @@ data class MediaPlayerState(
     val sourceLabel: String = "",
     val coverBitmap: ImageBitmap? = null,
     val hasSession: Boolean = false,
-    val needsPermission: Boolean = false
+    val needsPermission: Boolean = false,
+    val volume: Float = 0.85f,
+    val sleepTimerRemainingSec: Int = 0
 )
 
 object AuroraMediaController {
@@ -51,11 +61,21 @@ object AuroraMediaController {
     private var appContext: Context? = null
     private var lastConfig: AuroraVisualConfig? = null
     private var pollJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var localPlayer: MediaPlayer? = null
     private var localPrepared: Boolean = false
     private var localLoadedUri: String = ""
-    private var lastCoverKey: String = ""
-    private var cachedCover: ImageBitmap? = null
+    private var localCoverBitmap: ImageBitmap? = null
+    private var localVolume: Float = 0.85f
+
+    private var activeCoverKey: String = ""
+    private var pendingAsyncCoverKey: String = ""
+    private val coverCache = object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+            return size > 16
+        }
+    }
+
     private var isInForeground: Boolean = true
     private var lastBrowserSessionKey: String = ""
     private var lastBrowserIsMusic: Boolean = true
@@ -65,6 +85,9 @@ object AuroraMediaController {
     private var pendingSeekDeadlineMs: Long = 0L
     private var pendingSeekLastUpdateTime: Long = -1L
 
+    @Volatile
+    private var sleepTimerDeadlineMs: Long = 0L
+
     fun syncConfig(context: Context, config: AuroraVisualConfig) {
         val ctx = context.applicationContext
         scope.launch {
@@ -72,9 +95,13 @@ object AuroraMediaController {
                 appContext = ctx
                 val prev = lastConfig
                 lastConfig = config
+                if (prev == null || prev.playerVolume != config.playerVolume || prev.playerSource != config.playerSource) {
+                    localVolume = config.playerVolume.coerceIn(0f, 1f)
+                }
 
                 if (!config.playerEnabled) {
                     stopPollingLocked()
+                    cancelSleepTimerLocked()
                     releaseLocalLocked()
                     clearPendingSeekLocked()
                     _state.value = MediaPlayerState()
@@ -91,8 +118,7 @@ object AuroraMediaController {
                         localPlayer?.let { mp ->
                             runCatching {
                                 mp.isLooping = config.playerLoopLocal
-                                val v = config.playerVolume.coerceIn(0f, 1f)
-                                mp.setVolume(v, v)
+                                mp.setVolume(localVolume, localVolume)
                             }
                         }
                         updateLocalStateLocked(config)
@@ -154,6 +180,24 @@ object AuroraMediaController {
                     }
                     scheduleQuickRefreshLocked()
                 }
+            }
+        }
+    }
+
+    private fun pausePlaybackLocked() {
+        val cfg = lastConfig ?: return
+        if (cfg.playerSource == "local") {
+            val mp = localPlayer ?: return
+            if (localPrepared) {
+                runCatching { if (mp.isPlaying) mp.pause() }
+                updateLocalStateLocked(cfg)
+            }
+        } else {
+            val ctrl = pickSystemControllerLocked() ?: return
+            val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+            if (playing) {
+                runCatching { ctrl.transportControls.pause() }
+                scheduleQuickRefreshLocked()
             }
         }
     }
@@ -227,6 +271,127 @@ object AuroraMediaController {
         }
     }
 
+    fun seekBy(deltaMs: Long) {
+        val st = _state.value
+        if (st.durationMs <= 0L) return
+        val targetMs = (st.positionMs + deltaMs).coerceIn(0L, st.durationMs)
+        seekToMs(targetMs)
+    }
+
+    fun seekToMs(positionMs: Long) {
+        val targetMs = positionMs.coerceAtLeast(0L)
+        scope.launch {
+            synchronized(lock) {
+                val cfg = lastConfig ?: return@launch
+                if (cfg.playerSource == "local") {
+                    if (!localPrepared) return@launch
+                    val mp = localPlayer ?: return@launch
+                    val dur = runCatching { mp.duration }.getOrDefault(0)
+                    val clamped = if (dur > 0) targetMs.toInt().coerceIn(0, dur) else targetMs.toInt()
+                    runCatching { mp.seekTo(clamped) }
+                    updateLocalStateLocked(cfg)
+                } else {
+                    val ctrl = pickSystemControllerLocked() ?: return@launch
+                    val dur = (ctrl.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L)
+                        .coerceAtLeast(0L)
+                    val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs
+                    pendingSeekPositionMs = clamped
+                    pendingSeekDeadlineMs = SystemClock.elapsedRealtime() + 1500L
+                    pendingSeekLastUpdateTime = ctrl.playbackState?.lastPositionUpdateTime ?: -1L
+                    runCatching { ctrl.transportControls.seekTo(clamped) }
+                    _state.update { it.copy(positionMs = clamped) }
+                }
+            }
+        }
+    }
+
+    fun setVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        _state.update { it.copy(volume = clamped) }
+        scope.launch {
+            synchronized(lock) {
+                val cfg = lastConfig ?: return@launch
+                if (cfg.playerSource == "local") {
+                    localVolume = clamped
+                    localPlayer?.let { mp ->
+                        runCatching { mp.setVolume(clamped, clamped) }
+                    }
+                } else {
+                    val ctx = appContext ?: return@launch
+                    val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@launch
+                    val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val target = (clamped * maxVol).roundToInt().coerceIn(0, maxVol)
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
+                }
+            }
+        }
+    }
+
+    fun cycleSleepTimer() {
+        scope.launch {
+            synchronized(lock) {
+                val curSec = currentSleepRemainingSec()
+                val nextMin = when {
+                    curSec <= 0 -> 15
+                    curSec <= 15 * 60 -> 30
+                    curSec <= 30 * 60 -> 60
+                    else -> 0
+                }
+                if (nextMin == 0) {
+                    cancelSleepTimerLocked()
+                } else {
+                    sleepTimerDeadlineMs = SystemClock.elapsedRealtime() + nextMin * 60_000L
+                    _state.update { it.copy(sleepTimerRemainingSec = nextMin * 60) }
+                    ensureSleepTimerJobLocked()
+                }
+            }
+        }
+    }
+
+    private fun currentSleepRemainingSec(): Int {
+        val deadline = sleepTimerDeadlineMs
+        if (deadline <= 0L) return 0
+        val remMs = deadline - SystemClock.elapsedRealtime()
+        return if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
+    }
+
+    private fun cancelSleepTimerLocked() {
+        sleepTimerDeadlineMs = 0L
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _state.update { it.copy(sleepTimerRemainingSec = 0) }
+    }
+
+    private fun ensureSleepTimerJobLocked() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = scope.launch {
+            while (isActive) {
+                val rem = currentSleepRemainingSec()
+                if (rem <= 0) {
+                    synchronized(lock) {
+                        if (sleepTimerDeadlineMs > 0L) {
+                            sleepTimerDeadlineMs = 0L
+                            pausePlaybackLocked()
+                            _state.update { it.copy(sleepTimerRemainingSec = 0) }
+                        }
+                    }
+                    break
+                } else {
+                    _state.update { it.copy(sleepTimerRemainingSec = rem) }
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun readSystemVolumeLocked(ctx: Context): Float {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return _state.value.volume
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (maxVol <= 0) return _state.value.volume
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        return (cur.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+    }
+
     fun hasNotificationAccess(context: Context): Boolean {
         val enabled = Settings.Secure.getString(
             context.contentResolver,
@@ -255,10 +420,16 @@ object AuroraMediaController {
         releaseLocalLocked()
         val uriStr = cfg.playerLocalPath.trim()
         if (uriStr.isBlank()) {
-            _state.value = MediaPlayerState(sourceLabel = "Local", hasSession = false)
+            _state.value = MediaPlayerState(
+                sourceLabel = "Local",
+                hasSession = false,
+                volume = localVolume,
+                sleepTimerRemainingSec = currentSleepRemainingSec()
+            )
             return
         }
         val mp = MediaPlayer()
+        val parsedUri = Uri.parse(uriStr)
         val loaded = runCatching {
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -266,10 +437,9 @@ object AuroraMediaController {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             )
-            mp.setDataSource(ctx, Uri.parse(uriStr))
+            mp.setDataSource(ctx, parsedUri)
             mp.isLooping = cfg.playerLoopLocal
-            val v = cfg.playerVolume.coerceIn(0f, 1f)
-            mp.setVolume(v, v)
+            mp.setVolume(localVolume, localVolume)
             mp.setOnCompletionListener {
                 scope.launch {
                     synchronized(lock) {
@@ -288,10 +458,29 @@ object AuroraMediaController {
             localPlayer = mp
             localPrepared = true
             localLoadedUri = uriStr
+            localCoverBitmap = extractLocalCoverArt(ctx, parsedUri)
             updateLocalStateLocked(cfg)
         } else {
             runCatching { mp.release() }
-            _state.value = MediaPlayerState(sourceLabel = "Local", hasSession = false)
+            _state.value = MediaPlayerState(
+                sourceLabel = "Local",
+                hasSession = false,
+                volume = localVolume,
+                sleepTimerRemainingSec = currentSleepRemainingSec()
+            )
+        }
+    }
+
+    private fun extractLocalCoverArt(ctx: Context, uri: Uri): ImageBitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(ctx, uri)
+            val pic = retriever.embeddedPicture ?: return null
+            decodeSampledBitmap(pic, maxSize = 384)?.asImageBitmap()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 
@@ -305,6 +494,7 @@ object AuroraMediaController {
         localPlayer = null
         localPrepared = false
         localLoadedUri = ""
+        localCoverBitmap = null
     }
 
     private fun scheduleQuickRefreshLocked() {
@@ -347,6 +537,7 @@ object AuroraMediaController {
 
     private fun updateLocalStateLocked(cfg: AuroraVisualConfig) {
         val mp = localPlayer
+        val sleepSec = currentSleepRemainingSec()
         if (mp == null || !localPrepared) {
             _state.update {
                 MediaPlayerState(
@@ -356,9 +547,11 @@ object AuroraMediaController {
                     positionMs = 0L,
                     durationMs = 0L,
                     sourceLabel = "Local",
-                    coverBitmap = null,
+                    coverBitmap = localCoverBitmap,
                     hasSession = cfg.playerLocalPath.isNotBlank(),
-                    needsPermission = false
+                    needsPermission = false,
+                    volume = localVolume,
+                    sleepTimerRemainingSec = sleepSec
                 )
             }
             return
@@ -376,21 +569,27 @@ object AuroraMediaController {
                 positionMs = pos,
                 durationMs = dur,
                 sourceLabel = "Local",
-                coverBitmap = null,
+                coverBitmap = localCoverBitmap,
                 hasSession = true,
-                needsPermission = false
+                needsPermission = false,
+                volume = localVolume,
+                sleepTimerRemainingSec = sleepSec
             )
         }
     }
 
     private fun updateSystemStateLocked(cfg: AuroraVisualConfig) {
         val ctx = appContext ?: return
+        val sleepSec = currentSleepRemainingSec()
+        val sysVol = readSystemVolumeLocked(ctx)
         if (!hasNotificationAccess(ctx)) {
             clearPendingSeekLocked()
             _state.update {
                 MediaPlayerState(
                     hasSession = false,
-                    needsPermission = true
+                    needsPermission = true,
+                    volume = sysVol,
+                    sleepTimerRemainingSec = sleepSec
                 )
             }
             return
@@ -401,7 +600,9 @@ object AuroraMediaController {
             _state.update {
                 MediaPlayerState(
                     hasSession = false,
-                    needsPermission = false
+                    needsPermission = false,
+                    volume = sysVol,
+                    sleepTimerRemainingSec = sleepSec
                 )
             }
             return
@@ -445,17 +646,8 @@ object AuroraMediaController {
 
         val src = friendlyPackageName(ctrl.packageName)
         val coverKey = "$title|$artist|$src"
-        val bmp = if (coverKey == lastCoverKey && cachedCover != null) {
-            cachedCover
-        } else {
-            val rawBmp = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            val converted = rawBmp?.takeIf { !it.isRecycled }?.asImageBitmap()
-            lastCoverKey = coverKey
-            cachedCover = converted
-            converted
-        }
+        activeCoverKey = coverKey
+        val bmp = resolveSystemCoverLocked(ctx, ctrl, meta, coverKey)
 
         _state.update {
             MediaPlayerState(
@@ -468,9 +660,121 @@ object AuroraMediaController {
                 sourceLabel = src,
                 coverBitmap = bmp,
                 hasSession = title.isNotBlank() || artist.isNotBlank(),
-                needsPermission = false
+                needsPermission = false,
+                volume = sysVol,
+                sleepTimerRemainingSec = sleepSec
             )
         }
+    }
+
+    private fun resolveSystemCoverLocked(
+        ctx: Context,
+        ctrl: MediaController,
+        meta: MediaMetadata?,
+        coverKey: String
+    ): ImageBitmap? {
+        coverCache[coverKey]?.let { return it }
+
+        // 1. Inline bitmap from MediaMetadata
+        val inlineBmp = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        if (inlineBmp != null && !inlineBmp.isRecycled) {
+            val img = inlineBmp.asImageBitmap()
+            coverCache[coverKey] = img
+            return img
+        }
+
+        // 2. Art URI from MediaMetadata (content://, file://, http://, https://)
+        val artUri = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)?.takeIf { it.isNotBlank() }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ART_URI)?.takeIf { it.isNotBlank() }
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)?.takeIf { it.isNotBlank() }
+
+        if (artUri != null) {
+            val requestKey = "$coverKey|$artUri"
+            if (pendingAsyncCoverKey != requestKey) {
+                pendingAsyncCoverKey = requestKey
+                scope.launch(Dispatchers.IO) {
+                    val decoded = loadArtFromUri(ctx, artUri)?.asImageBitmap()
+                    if (decoded != null) {
+                        synchronized(lock) {
+                            coverCache[coverKey] = decoded
+                            if (activeCoverKey == coverKey) {
+                                _state.update { it.copy(coverBitmap = decoded) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: active notification large icon for the same player package
+        val notifBmp = AuroraMediaListenerService.findNotificationCover(ctx, ctrl.packageName)
+        if (notifBmp != null && !notifBmp.isRecycled) {
+            val img = notifBmp.asImageBitmap()
+            coverCache[coverKey] = img
+            return img
+        }
+
+        return null
+    }
+
+    private fun loadArtFromUri(ctx: Context, rawUri: String): Bitmap? {
+        return runCatching {
+            val trimmed = rawUri.trim()
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                val conn = (URL(trimmed).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6_000
+                    readTimeout = 6_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "AuroraProxy/1.0")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val bytes = conn.inputStream.use { readBoundedBytes(it, maxBytes = 4_500_000) }
+                        ?: return@runCatching null
+                    decodeSampledBitmap(bytes, maxSize = 384)
+                } finally {
+                    conn.disconnect()
+                }
+            } else {
+                val uri = Uri.parse(trimmed)
+                val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    readBoundedBytes(input, maxBytes = 4_500_000)
+                } ?: return@runCatching null
+                decodeSampledBitmap(bytes, maxSize = 384)
+            }
+        }.getOrNull()
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return if (total > 0) out.toByteArray() else null
+    }
+
+    private fun decodeSampledBitmap(bytes: ByteArray, maxSize: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        var sample = 1
+        while (w / sample > maxSize * 2 || h / sample > maxSize * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
     private fun hasMetadata(ctrl: MediaController): Boolean {
@@ -483,86 +787,83 @@ object AuroraMediaController {
 
     private fun isMusicSession(ctrl: MediaController): Boolean {
         val pkg = ctrl.packageName.lowercase()
-        // Explicitly allow YouTube Music while excluding standard YouTube & modded YouTube apps
-        if (pkg.contains("youtube.music") || pkg.contains("apps.youtube.music")) return true
-        val videoBlacklist = listOf(
-            "musically", "tiktok", "trill",
-            "youtube", "revanced", "vanced", "newpipe", "libretube",
-            "instagram", "facebook.katana", "snapchat",
-            "netflix", "twitch", "kinopoisk", "vimeo", "rutube", "vkvideo", "vk.video", "kick",
-            "mxtech", "videolan", "videoplayer", "gallery", "photos"
-        )
-        if (videoBlacklist.any { pkg.contains(it) }) return false
-
-        // For web browsers, reject non-square video thumbnails (YouTube 16:9, TikTok/Shorts 9:16)
-        // and explicit video site titles, while allowing square album art (SoundCloud, Yandex Music, VK, Spotify Web)
-        val browserTokens = listOf(
-            "chrome", "firefox", "mozilla", "opera", "edge", "brave", "vivaldi",
-            "sbrowser", "browser", "duckduckgo", "kiwi"
-        )
-        if (browserTokens.any { pkg.contains(it) }) {
-            val meta = ctrl.metadata
-            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().lowercase()
-            val artist = (meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().lowercase()
-            if ((title.contains("youtube") && !title.contains("youtube music")) ||
-                title.contains("tiktok") || title.contains("#shorts") ||
-                artist == "youtube" || artist == "tiktok" || artist == "twitch"
-            ) {
+        if (pkg.contains("tiktok") || pkg.contains("musically") || pkg.contains("trill") ||
+            pkg.contains("instagram") || pkg.contains("vlc") || pkg.contains("mxtech") ||
+            pkg.contains("netflix") || pkg.contains("twitch") || pkg.contains("kinopoisk") ||
+            pkg.contains("rutube") || pkg.contains("vkvideo") ||
+            pkg == "com.google.android.youtube" || pkg == "com.google.android.apps.youtube.kids"
+        ) {
+            return false
+        }
+        val meta = ctrl.metadata
+        if (meta != null) {
+            val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().lowercase()
+            val artist = (meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty().lowercase()
+            if (title.contains("tiktok") || artist.contains("tiktok") || artist == "youtube" || artist == "twitch") {
                 return false
             }
-            val sessionKey = "$pkg|$title|$artist"
-            if (sessionKey == lastBrowserSessionKey) {
-                return lastBrowserIsMusic
+            val isBrowser = pkg.contains("chrome") || pkg.contains("firefox") || pkg.contains("mozilla") ||
+                pkg.contains("opera") || pkg.contains("edge") || pkg.contains("brave") ||
+                pkg.contains("vivaldi") || pkg.contains("yandex.browser") || pkg.contains("sbrowser")
+            if (isBrowser) {
+                if (title.contains(" - youtube") && !title.contains("youtube music")) return false
+                val key = "$pkg|$title|$artist"
+                if (key == lastBrowserSessionKey) {
+                    if (!lastBrowserIsMusic) return false
+                } else {
+                    val bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                        ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                        ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                    val isMusic = if (bmp != null && !bmp.isRecycled && bmp.height > 0) {
+                        val ratio = bmp.width.toFloat() / bmp.height.toFloat()
+                        ratio in 0.82f..1.22f
+                    } else {
+                        true
+                    }
+                    lastBrowserSessionKey = key
+                    lastBrowserIsMusic = isMusic
+                    if (!isMusic) return false
+                }
             }
-            val thumb = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            val ok = if (thumb != null && !thumb.isRecycled && thumb.height > 0) {
-                val ratio = thumb.width.toFloat() / thumb.height.toFloat()
-                ratio in 0.82f..1.22f
-            } else {
-                true
-            }
-            lastBrowserSessionKey = sessionKey
-            lastBrowserIsMusic = ok
-            return ok
         }
         return true
     }
 
     private fun pickSystemControllerLocked(): MediaController? {
         val ctx = appContext ?: return null
-        if (!hasNotificationAccess(ctx)) return null
-        val manager = ctx.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
-        val comp = ComponentName(ctx, AuroraMediaListenerService::class.java)
-        val list = runCatching { manager.getActiveSessions(comp) }.getOrNull().orEmpty()
-            .filter { isMusicSession(it) }
-        if (list.isEmpty()) return null
+        val msm = ctx.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+            ?: return null
+        val component = ComponentName(ctx, AuroraMediaListenerService::class.java)
+        val sessions = runCatching { msm.getActiveSessions(component) }.getOrDefault(emptyList())
+        if (sessions.isEmpty()) return null
+        val musicSessions = sessions.filter { isMusicSession(it) }
+        if (musicSessions.isEmpty()) return null
 
-        return list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-            ?: list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING }
-            ?: list.firstOrNull {
-                it.playbackState?.state == PlaybackState.STATE_PAUSED && hasMetadata(it)
-            }
-            ?: list.firstOrNull { hasMetadata(it) }
-            ?: list.firstOrNull()
+        return musicSessions.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING && hasMetadata(it)
+        }
+            ?: musicSessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: musicSessions.firstOrNull { hasMetadata(it) }
+            ?: musicSessions.firstOrNull()
     }
 
     private fun friendlyPackageName(pkg: String): String {
-        val low = pkg.lowercase()
+        val p = pkg.lowercase()
         return when {
-            low.contains("spotify") -> "Spotify"
-            low.contains("yandex") -> "Yandex Music"
-            low.contains("soundcloud") -> "SoundCloud"
-            low.contains("youtube.music") -> "YouTube Music"
-            low.contains("youtube") -> "YouTube"
-            low.contains("vk") -> "VK Music"
-            low.contains("telegram") -> "Telegram"
-            low.contains("apple") -> "Apple Music"
-            low.contains("deezer") -> "Deezer"
-            low.contains("zvuk") -> "Zvuk"
-            else -> "Media"
+            p.contains("spotify") -> "Spotify"
+            p.contains("yandex") && p.contains("music") -> "Yandex Music"
+            p.contains("soundcloud") -> "SoundCloud"
+            p.contains("youtube") && p.contains("music") -> "YT Music"
+            p.contains("youtube") -> "YouTube"
+            p.contains("vk") -> "VK Music"
+            p.contains("apple") -> "Apple Music"
+            p.contains("telegram") -> "Telegram"
+            p.contains("chrome") -> "Chrome"
+            p.contains("firefox") -> "Firefox"
+            p.contains("aimp") -> "AIMP"
+            p.contains("poweramp") -> "Poweramp"
+            else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }.ifBlank { "Music" }
         }
     }
 }

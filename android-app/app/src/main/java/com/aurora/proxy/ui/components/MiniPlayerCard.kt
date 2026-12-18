@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +72,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -81,14 +84,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.random.Random
 import com.aurora.proxy.media.MediaPlayerState
 import com.aurora.proxy.ui.theme.AuroraMotion
+import com.aurora.proxy.ui.theme.AuroraPalette
 import com.aurora.proxy.ui.theme.AuroraVisualConfig
 import com.aurora.proxy.ui.theme.LocalAuroraPalette
 import com.aurora.proxy.ui.theme.LocalStrings
-import kotlin.math.PI
-import kotlin.math.sin
 
 @Composable
 fun MiniPlayerCard(
@@ -382,10 +389,39 @@ fun MiniPlayerCard(
                     }
 
                     else -> {
+                        val cardSwipeThresholdPx = with(LocalDensity.current) { 44.dp.toPx() }
+                        var cardSwipeX by remember { mutableFloatStateOf(0f) }
+                        val animatedCardSwipeX by animateFloatAsState(
+                            targetValue = cardSwipeX,
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+                            label = "cardSwipeX"
+                        )
+                        val latestNext by rememberUpdatedState(onNext)
+                        val latestPrev by rememberUpdatedState(onPrevious)
+
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .offset { IntOffset(animatedCardSwipeX.roundToInt(), 0) }
+                                    .pointerInput(state.hasSession) {
+                                        if (!state.hasSession) return@pointerInput
+                                        detectHorizontalDragGestures(
+                                            onDragEnd = {
+                                                if (cardSwipeX < -cardSwipeThresholdPx) {
+                                                    latestNext()
+                                                } else if (cardSwipeX > cardSwipeThresholdPx) {
+                                                    latestPrev()
+                                                }
+                                                cardSwipeX = 0f
+                                            },
+                                            onDragCancel = { cardSwipeX = 0f },
+                                            onHorizontalDrag = { _, dragAmount ->
+                                                cardSwipeX = (cardSwipeX + dragAmount * 0.65f)
+                                                    .coerceIn(-cardSwipeThresholdPx * 1.4f, cardSwipeThresholdPx * 1.4f)
+                                            }
+                                        )
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -562,12 +598,28 @@ private fun CoverBox(
 ) {
     val palette = LocalAuroraPalette.current
     val shape = RoundedCornerShape(corner)
+    val rimBrush = remember(palette.accentGlow, palette.glassBorder) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.44f),
+                palette.accentGlow.copy(alpha = 0.30f),
+                palette.glassBorder.copy(alpha = 0.16f)
+            )
+        )
+    }
     Box(
         modifier = Modifier
             .size(size)
             .clip(shape)
-            .background(palette.accent.copy(alpha = 0.14f))
-            .border(1.dp, palette.glassBorder.copy(alpha = 0.35f), shape),
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        palette.accent.copy(alpha = 0.22f),
+                        palette.accentDeep.copy(alpha = 0.14f)
+                    )
+                )
+            )
+            .border(1.dp, rimBrush, shape),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
@@ -607,16 +659,40 @@ fun ExpandedPlayerOverlay(
     onPrevious: () -> Unit,
     onSeek: (Float) -> Unit,
     onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSeekBy: (Long) -> Unit = {},
+    onVolumeChange: (Float) -> Unit = {},
+    onCycleSleepTimer: () -> Unit = {}
 ) {
     val palette = LocalAuroraPalette.current
     val strings = LocalStrings.current
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 100.dp.toPx() }
+    val coverSwipeThresholdPx = with(density) { 52.dp.toPx() }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var coverSwipePx by remember { mutableFloatStateOf(0f) }
+    var vinylMode by remember { mutableStateOf(false) }
+    var vinylAngle by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(visible) {
-        if (!visible) dragOffsetPx = 0f
+        if (!visible) {
+            dragOffsetPx = 0f
+            coverSwipePx = 0f
+        }
+    }
+
+    LaunchedEffect(visible, vinylMode, state.isPlaying) {
+        if (!visible || !vinylMode || !state.isPlaying) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    vinylAngle = (vinylAngle + 34f * dt) % 360f
+                }
+                lastNanos = nanos
+            }
+        }
     }
 
     val animatedDragOffset by animateFloatAsState(
@@ -624,13 +700,30 @@ fun ExpandedPlayerOverlay(
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 500f),
         label = "expandedPlayerDrag"
     )
+    val animatedCoverSwipe by animateFloatAsState(
+        targetValue = coverSwipePx,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "expandedCoverSwipe"
+    )
+    val coverCorner by animateDpAsState(
+        targetValue = if (vinylMode) 79.dp else 24.dp,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+        label = "expandedCoverCorner"
+    )
+    val safeCoverCorner = coverCorner.coerceAtLeast(0.dp)
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var isScrubbingVol by remember { mutableStateOf(false) }
+    var volScrubFraction by remember { mutableFloatStateOf(state.volume) }
 
     LaunchedEffect(visible, state.hasSession, state.title, state.artist) {
         isScrubbing = false
     }
+
+    val displayedVolume = if (isScrubbingVol) volScrubFraction else state.volume
+    val latestOnNext by rememberUpdatedState(onNext)
+    val latestOnPrevious by rememberUpdatedState(onPrevious)
 
     val progressTarget = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -648,21 +741,18 @@ fun ExpandedPlayerOverlay(
     }
 
     val coverScale by animateFloatAsState(
-        targetValue = if (state.isPlaying) 1f else 0.92f,
+        targetValue = if (state.isPlaying) 1f else 0.93f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
         label = "expandedCoverScale"
     )
-    val playBgColor by animateColorAsState(
-        targetValue = palette.accent.copy(alpha = if (state.isPlaying) 0.34f else 0.20f),
-        animationSpec = tween(260),
-        label = "expandedPlayBg"
-    )
     val playBorderColor by animateColorAsState(
-        targetValue = palette.accentGlow.copy(alpha = if (state.isPlaying) 0.72f else 0.42f),
+        targetValue = palette.accentGlow.copy(alpha = if (state.isPlaying) 0.85f else 0.45f),
         animationSpec = tween(260),
         label = "expandedPlayBorder"
     )
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    val sheetShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
 
     Box(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
@@ -673,7 +763,7 @@ fun ExpandedPlayerOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .background(Color.Black.copy(alpha = 0.66f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -715,248 +805,761 @@ fun ExpandedPlayerOverlay(
                             }
                         )
                     },
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                shape = sheetShape,
                 rainbowHighlight = config.playerShowGlow && state.isPlaying
             ) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 24.dp)
-                        .padding(top = 12.dp, bottom = 26.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .clip(sheetShape)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(palette.textSecondary.copy(alpha = 0.42f))
+                    // Ambient aurora backdrop + themed floating particles inside the player sheet
+                    PlayerAuroraBackdrop(
+                        visible = visible,
+                        isPlaying = state.isPlaying,
+                        palette = palette,
+                        modifier = Modifier.matchParentSize()
                     )
+                    if (config.ambientEnabled) {
+                        PlayerAmbientParticles(
+                            visible = visible,
+                            particleType = config.particleType,
+                            palette = palette,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
 
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 22.dp)
+                            .padding(top = 10.dp, bottom = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        // Drag handle
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures(
+                                        onDragEnd = {
+                                            if (dragOffsetPx > dismissThresholdPx * 0.7f) {
+                                                dragOffsetPx = 0f
+                                                currentOnDismiss()
+                                            } else {
+                                                dragOffsetPx = 0f
+                                            }
+                                        },
+                                        onDragCancel = { dragOffsetPx = 0f },
+                                        onVerticalDrag = { _, dragAmount ->
+                                            dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
+                                        }
+                                    )
+                                }
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accentGlow.copy(alpha = 0.42f))
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        // Top header bar: source pill on left, Sleep + Vinyl + Settings + Close on right
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.accent.copy(alpha = 0.16f))
+                                    .border(1.dp, palette.glassBorder.copy(alpha = 0.34f), RoundedCornerShape(50))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                EqualizerBars(
+                                    isPlaying = state.isPlaying,
+                                    color = palette.accentGlow,
+                                    barCount = 3,
+                                    modifier = Modifier.size(width = 12.dp, height = 10.dp)
+                                )
+                                Text(
+                                    text = state.sourceLabel.ifBlank { strings.playerTitle },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accentGlow,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                // Sleep timer pill
+                                val sleepActive = state.sleepTimerRemainingSec > 0
+                                Box(
+                                    modifier = Modifier
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (sleepActive) palette.accent.copy(alpha = 0.24f)
+                                            else palette.surface.copy(alpha = 0.52f)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (sleepActive) palette.accentGlow.copy(alpha = 0.52f)
+                                            else palette.glassBorder.copy(alpha = 0.20f),
+                                            RoundedCornerShape(50)
+                                        )
+                                        .clickable(onClick = onCycleSleepTimer)
+                                        .padding(horizontal = if (sleepActive) 9.dp else 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (sleepActive) "☾ ${formatTimerSec(state.sleepTimerRemainingSec)}" else "☾",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (sleepActive) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (sleepActive) palette.accentGlow else palette.textSecondary
+                                    )
+                                }
+
+                                // Vinyl toggle
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (vinylMode) palette.accent.copy(alpha = 0.24f)
+                                            else palette.surface.copy(alpha = 0.52f)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (vinylMode) palette.accentGlow.copy(alpha = 0.52f)
+                                            else palette.glassBorder.copy(alpha = 0.20f),
+                                            CircleShape
+                                        )
+                                        .clickable {
+                                            vinylMode = !vinylMode
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "◎",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (vinylMode) palette.accentGlow else palette.textSecondary
+                                    )
+                                }
+
+                                // Settings
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surface.copy(alpha = 0.52f))
+                                        .border(1.dp, palette.glassBorder.copy(alpha = 0.20f), CircleShape)
+                                        .clickable {
+                                            onDismiss()
+                                            onOpenSettings()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "⚙",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary
+                                    )
+                                }
+
+                                // Dismiss
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surface.copy(alpha = 0.52f))
+                                        .border(1.dp, palette.glassBorder.copy(alpha = 0.20f), CircleShape)
+                                        .clickable(onClick = onDismiss),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "✕",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Main center stage: Cover Showcase
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(210.dp)
+                                            .pointerInput(Unit) {
+                                                detectHorizontalDragGestures(
+                                                    onDragEnd = {
+                                                        if (coverSwipePx < -coverSwipeThresholdPx) {
+                                                            latestOnNext()
+                                                        } else if (coverSwipePx > coverSwipeThresholdPx) {
+                                                            latestOnPrevious()
+                                                        }
+                                                        coverSwipePx = 0f
+                                                    },
+                                                    onDragCancel = { coverSwipePx = 0f },
+                                                    onHorizontalDrag = { _, dragAmount ->
+                                                        coverSwipePx = (coverSwipePx + dragAmount * 0.72f)
+                                                            .coerceIn(-coverSwipeThresholdPx * 1.6f, coverSwipeThresholdPx * 1.6f)
+                                                    }
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        // Multi-layered aurora halo behind cover
+                                        Box(
+                                            modifier = Modifier
+                                                .size(204.dp)
+                                                .background(
+                                                    Brush.radialGradient(
+                                                        colors = listOf(
+                                                            palette.accent.copy(alpha = if (state.isPlaying) 0.36f else 0.16f),
+                                                            palette.auroraB.copy(alpha = if (state.isPlaying) 0.14f else 0.05f),
+                                                            Color.Transparent
+                                                        )
+                                                    ),
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                        AudioWaveRing(
+                                            isPlaying = visible && state.isPlaying,
+                                            accentColor = palette.accent,
+                                            glowColor = palette.accentGlow,
+                                            modifier = Modifier.size(208.dp)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset(animatedCoverSwipe.roundToInt(), 0) }
+                                                .scale(coverScale)
+                                                .graphicsLayer {
+                                                    rotationZ = if (vinylMode) vinylAngle else 0f
+                                                }
+                                                .clip(RoundedCornerShape(safeCoverCorner))
+                                                .clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = { vinylMode = !vinylMode }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CoverBox(
+                                                state = state,
+                                                size = 158.dp,
+                                                corner = safeCoverCorner
+                                            )
+                                            if (vinylMode) {
+                                                Canvas(modifier = Modifier.size(158.dp)) {
+                                                    val c = Offset(size.width / 2f, size.height / 2f)
+                                                    val r = size.minDimension / 2f
+                                                    drawCircle(
+                                                        color = Color.White.copy(alpha = 0.14f),
+                                                        radius = r * 0.89f,
+                                                        center = c,
+                                                        style = Stroke(width = 1.dp.toPx())
+                                                    )
+                                                    drawCircle(
+                                                        color = Color.White.copy(alpha = 0.10f),
+                                                        radius = r * 0.74f,
+                                                        center = c,
+                                                        style = Stroke(width = 0.8.dp.toPx())
+                                                    )
+                                                    drawCircle(
+                                                        color = Color.White.copy(alpha = 0.08f),
+                                                        radius = r * 0.58f,
+                                                        center = c,
+                                                        style = Stroke(width = 0.8.dp.toPx())
+                                                    )
+                                                    // Subtle vinyl sheen arc
+                                                    drawArc(
+                                                        color = Color.White.copy(alpha = 0.16f),
+                                                        startAngle = -55f,
+                                                        sweepAngle = 38f,
+                                                        useCenter = false,
+                                                        topLeft = Offset(c.x - r * 0.82f, c.y - r * 0.82f),
+                                                        size = Size(r * 1.64f, r * 1.64f),
+                                                        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+                                                    )
+                                                    drawCircle(
+                                                        color = palette.backgroundTop.copy(alpha = 0.88f),
+                                                        radius = r * 0.19f,
+                                                        center = c
+                                                    )
+                                                    drawCircle(
+                                                        color = palette.accentGlow.copy(alpha = 0.72f),
+                                                        radius = r * 0.19f,
+                                                        center = c,
+                                                        style = Stroke(width = 1.5.dp.toPx())
+                                                    )
+                                                    drawCircle(
+                                                        color = palette.backgroundTop,
+                                                        radius = r * 0.07f,
+                                                        center = c
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(10.dp))
+
+                                    AnimatedContent(
+                                        targetState = Triple(state.title, state.artist, state.album),
+                                        transitionSpec = {
+                                            fadeIn(tween(260)).togetherWith(fadeOut(tween(160)))
+                                        },
+                                        label = "expandedTrackMeta"
+                                    ) { (trackTitle, artist, album) ->
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = trackTitle.ifBlank { strings.playerTitle },
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                                            )
+                                            if (artist.isNotBlank()) {
+                                                Text(
+                                                    text = artist,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = palette.accentGlow.copy(alpha = 0.92f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                            if (album.isNotBlank()) {
+                                                Text(
+                                                    text = album,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary.copy(alpha = 0.85f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                        }
+
+                        if (state.durationMs > 0L) {
+                            Spacer(Modifier.height(14.dp))
+                            PlayerSeekBar(
+                                progress = displayedProgress,
+                                isScrubbing = isScrubbing,
+                                trackHeight = 4.5.dp,
+                                touchHeight = 26.dp,
+                                alwaysShowThumb = true,
+                                onScrubStart = { frac ->
+                                    isScrubbing = true
+                                    scrubFraction = frac
+                                },
+                                onScrubChange = { frac ->
+                                    scrubFraction = frac
+                                },
+                                onScrubEnd = { frac ->
+                                    isScrubbing = false
+                                    onSeek(frac)
+                                },
+                                onTapSeek = { frac ->
+                                    onSeek(frac)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = formatDurationMs(displayedPositionMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary
+                                )
+                                Text(
+                                    text = formatDurationMs(state.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Frosted glass transport dock
+                        val canSeekStep = state.durationMs > 0L
+                        val playOrbBrush = if (state.isPlaying) {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    palette.accentGlow.copy(alpha = 0.95f),
+                                    palette.accent.copy(alpha = 0.88f),
+                                    palette.accentDeep.copy(alpha = 0.90f)
+                                )
+                            )
+                        } else {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    palette.accent.copy(alpha = 0.36f),
+                                    palette.surface.copy(alpha = 0.72f)
+                                )
+                            )
+                        }
+
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(palette.accent.copy(alpha = 0.14f))
+                                .background(palette.surface.copy(alpha = 0.44f))
                                 .border(1.dp, palette.glassBorder.copy(alpha = 0.28f), RoundedCornerShape(50))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            EqualizerBars(
-                                isPlaying = state.isPlaying,
-                                color = palette.accentGlow,
-                                barCount = 3,
-                                modifier = Modifier.size(width = 12.dp, height = 10.dp)
-                            )
-                            Text(
-                                text = state.sourceLabel.ifBlank { strings.playerTitle },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.accentGlow,
-                                maxLines = 1
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(palette.surface.copy(alpha = 0.45f))
-                                    .clickable {
-                                        onDismiss()
-                                        onOpenSettings()
+                                    .background(palette.backgroundTop.copy(alpha = if (canSeekStep) 0.42f else 0.18f))
+                                    .clickable(enabled = canSeekStep) { onSeekBy(-10_000L) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "-10",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (canSeekStep) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f)
+                                )
+                            }
+                            PlayerTransportButton(size = 44.dp, onClick = onPrevious) {
+                                SkipIcon(color = palette.textPrimary, forward = false, size = 20.dp)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(60.dp)
+                                    .clip(CircleShape)
+                                    .background(playOrbBrush)
+                                    .border(1.3.dp, playBorderColor, CircleShape)
+                                    .clickable(onClick = onPlayPause),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AnimatedContent(
+                                    targetState = state.isPlaying,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.72f))
+                                            .togetherWith(fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.72f))
                                     },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "⚙",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.textSecondary
-                                )
+                                    label = "expandedPlayMorph"
+                                ) { playing ->
+                                    PlayPauseIcon(
+                                        isPlaying = playing,
+                                        color = if (playing) palette.backgroundTop else palette.accentGlow,
+                                        size = 24.dp
+                                    )
+                                }
+                            }
+                            PlayerTransportButton(size = 44.dp, onClick = onNext) {
+                                SkipIcon(color = palette.textPrimary, forward = true, size = 20.dp)
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(palette.surface.copy(alpha = 0.45f))
-                                    .clickable(onClick = onDismiss),
+                                    .background(palette.backgroundTop.copy(alpha = if (canSeekStep) 0.42f else 0.18f))
+                                    .clickable(enabled = canSeekStep) { onSeekBy(10_000L) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "✕",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.textSecondary
+                                    text = "+10",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (canSeekStep) palette.textPrimary else palette.textSecondary.copy(alpha = 0.4f)
                                 )
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
 
-                    Box(
-                        modifier = Modifier.size(176.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(176.dp)
-                                .background(
-                                    Brush.radialGradient(
-                                        colors = listOf(
-                                            palette.accent.copy(alpha = if (state.isPlaying) 0.30f else 0.14f),
-                                            Color.Transparent
-                                        )
-                                    ),
-                                    shape = CircleShape
-                                )
-                        )
-                        Box(modifier = Modifier.scale(coverScale)) {
-                            CoverBox(
-                                state = state,
-                                size = 152.dp,
-                                corner = 22.dp
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    AnimatedContent(
-                        targetState = Triple(state.title, state.artist, state.album),
-                        transitionSpec = {
-                            fadeIn(tween(260)).togetherWith(fadeOut(tween(160)))
-                        },
-                        label = "expandedTrackMeta"
-                    ) { (trackTitle, artist, album) ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = trackTitle.ifBlank { strings.playerTitle },
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
-                            )
-                            if (artist.isNotBlank()) {
-                                Text(
-                                    text = artist,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.accentGlow.copy(alpha = 0.90f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            if (album.isNotBlank()) {
-                                Text(
-                                    text = album,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-
-                    if (state.durationMs > 0L) {
-                        Spacer(Modifier.height(18.dp))
-                        PlayerSeekBar(
-                            progress = displayedProgress,
-                            isScrubbing = isScrubbing,
-                            trackHeight = 4.5.dp,
-                            touchHeight = 28.dp,
-                            alwaysShowThumb = true,
-                            onScrubStart = { frac ->
-                                isScrubbing = true
-                                scrubFraction = frac
-                            },
-                            onScrubChange = { frac ->
-                                scrubFraction = frac
-                            },
-                            onScrubEnd = { frac ->
-                                isScrubbing = false
-                                onSeek(frac)
-                            },
-                            onTapSeek = { frac ->
-                                onSeek(frac)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        // Frosted glass volume capsule
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.surface.copy(alpha = 0.34f))
+                                .border(1.dp, palette.glassBorder.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = formatDurationMs(displayedPositionMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary
+                            VolumeIcon(
+                                level = displayedVolume,
+                                color = palette.accentGlow.copy(alpha = 0.85f),
+                                size = 17.dp
+                            )
+                            PlayerSeekBar(
+                                progress = displayedVolume,
+                                isScrubbing = isScrubbingVol,
+                                trackHeight = 3.5.dp,
+                                touchHeight = 24.dp,
+                                alwaysShowThumb = true,
+                                onScrubStart = { frac ->
+                                    isScrubbingVol = true
+                                    volScrubFraction = frac
+                                    onVolumeChange(frac)
+                                },
+                                onScrubChange = { frac ->
+                                    volScrubFraction = frac
+                                    onVolumeChange(frac)
+                                },
+                                onScrubEnd = { frac ->
+                                    isScrubbingVol = false
+                                    onVolumeChange(frac)
+                                },
+                                onTapSeek = { frac ->
+                                    volScrubFraction = frac
+                                    onVolumeChange(frac)
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = formatDurationMs(state.durationMs),
+                                text = "${(displayedVolume * 100f).roundToInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary
+                                color = palette.textSecondary,
+                                modifier = Modifier.width(34.dp),
+                                textAlign = TextAlign.End
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
 
-                    Spacer(Modifier.height(20.dp))
+@Composable
+private fun PlayerAuroraBackdrop(
+    visible: Boolean,
+    isPlaying: Boolean,
+    palette: AuroraPalette,
+    modifier: Modifier = Modifier
+) {
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (isPlaying) 0.24f else 0.12f,
+        animationSpec = tween(700),
+        label = "playerAuroraGlow"
+    )
+    LaunchedEffect(visible, isPlaying) {
+        if (!visible) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val speed = if (isPlaying) 0.55f else 0.22f
+                    phaseState.floatValue = (phaseState.floatValue + dt * speed) % (2f * PI.toFloat() * 100f)
+                }
+                lastNanos = nanos
+            }
+        }
+    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PlayerTransportButton(size = 48.dp, onClick = onPrevious) {
-                            SkipIcon(color = palette.textPrimary, forward = false, size = 20.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(62.dp)
-                                .clip(CircleShape)
-                                .background(playBgColor)
-                                .border(1.2.dp, playBorderColor, CircleShape)
-                                .clickable(onClick = onPlayPause),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedContent(
-                                targetState = state.isPlaying,
-                                transitionSpec = {
-                                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.72f))
-                                        .togetherWith(fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.72f))
-                                },
-                                label = "expandedPlayMorph"
-                            ) { playing ->
-                                PlayPauseIcon(
-                                    isPlaying = playing,
-                                    color = palette.accentGlow,
-                                    size = 24.dp
-                                )
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val t = phaseState.floatValue
+
+        val cx1 = w * (0.20f + 0.08f * sin(t))
+        val cy1 = h * (0.18f + 0.06f * cos(t * 0.8f))
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    palette.auroraA.copy(alpha = glowAlpha),
+                    Color.Transparent
+                ),
+                center = Offset(cx1, cy1),
+                radius = w * 0.68f
+            ),
+            radius = w * 0.68f,
+            center = Offset(cx1, cy1)
+        )
+
+        val cx2 = w * (0.82f + 0.07f * cos(t * 0.9f))
+        val cy2 = h * (0.72f + 0.07f * sin(t * 0.7f))
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    palette.auroraB.copy(alpha = glowAlpha * 0.85f),
+                    Color.Transparent
+                ),
+                center = Offset(cx2, cy2),
+                radius = w * 0.62f
+            ),
+            radius = w * 0.62f,
+            center = Offset(cx2, cy2)
+        )
+
+        // Subtle specular top glass highlight
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.08f),
+                    Color.Transparent
+                ),
+                startY = 0f,
+                endY = h * 0.16f
+            ),
+            size = Size(w, h * 0.16f)
+        )
+    }
+}
+
+private class PlayerSparkParticle(
+    var x: Float,
+    var y: Float,
+    val radius: Float,
+    val speedY: Float,
+    val drift: Float,
+    val phase: Float,
+    val alpha: Float
+)
+
+@Composable
+private fun PlayerAmbientParticles(
+    visible: Boolean,
+    particleType: String,
+    palette: AuroraPalette,
+    modifier: Modifier = Modifier
+) {
+    val particles = remember {
+        val rng = Random(91)
+        List(26) {
+            PlayerSparkParticle(
+                x = rng.nextFloat(),
+                y = rng.nextFloat(),
+                radius = 1.2f + rng.nextFloat() * 2.2f,
+                speedY = 0.014f + rng.nextFloat() * 0.036f,
+                drift = 0.012f + rng.nextFloat() * 0.028f,
+                phase = rng.nextFloat() * (2f * PI).toFloat(),
+                alpha = 0.16f + rng.nextFloat() * 0.36f
+            )
+        }
+    }
+    val starPath = remember {
+        Path().apply {
+            moveTo(0f, -1f)
+            quadraticTo(0.16f, -0.16f, 1f, 0f)
+            quadraticTo(0.16f, 0.16f, 0f, 1f)
+            quadraticTo(-0.16f, 0.16f, -1f, 0f)
+            quadraticTo(-0.16f, -0.16f, 0f, -1f)
+            close()
+        }
+    }
+    val currentType by rememberUpdatedState(particleType)
+    val timeState = remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    timeState.floatValue += dt
+                    when (currentType) {
+                        "fireflies" -> {
+                            for (p in particles) {
+                                p.y -= p.speedY * 0.45f * dt
+                                if (p.y < -0.06f) p.y = 1.06f
                             }
                         }
-                        PlayerTransportButton(size = 48.dp, onClick = onNext) {
-                            SkipIcon(color = palette.textPrimary, forward = true, size = 20.dp)
+                        "stars" -> {
+                            for (p in particles) {
+                                p.y += p.speedY * 0.08f * dt
+                                if (p.y > 1.06f) p.y = -0.06f
+                            }
+                        }
+                        else -> {
+                            for (p in particles) {
+                                p.y += p.speedY * 0.75f * dt
+                                if (p.y > 1.06f) p.y = -0.06f
+                            }
                         }
                     }
+                }
+                lastNanos = nanos
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val t = timeState.floatValue
+        val pType = particleType
+        val tint = when (pType) {
+            "sakura" -> Color(0xFFFFB3D4)
+            "snow" -> Color(0xFFF2FDFF)
+            "ice_dust" -> Color(0xFFDDF8FF)
+            "fireflies" -> Color(0xFFFFD86B)
+            "stars" -> Color(0xFFFFF8E7)
+            else -> palette.particleTint
+        }
+
+        for (p in particles) {
+            val px = (p.x + sin(t * 0.75f + p.phase) * p.drift) * w
+            val py = p.y * h
+            val pulse = 0.45f + 0.55f * sin(t * 1.4f + p.phase * 1.9f)
+            val a = (p.alpha * pulse).coerceIn(0f, 0.85f)
+            val r = p.radius.dp.toPx() * 0.55f
+            val center = Offset(px, py)
+            when (pType) {
+                "fireflies" -> {
+                    drawCircle(color = Color(0xFFFFB732).copy(alpha = a * 0.22f), radius = r * 3.4f, center = center)
+                    drawCircle(color = tint.copy(alpha = a * 0.55f), radius = r * 1.6f, center = center)
+                    drawCircle(color = Color(0xFFFFF7D6).copy(alpha = a), radius = r * 0.65f, center = center)
+                }
+                "stars", "ice_dust" -> {
+                    if (p.radius > 2.2f) {
+                        withTransform({
+                            translate(px, py)
+                            scale(r * 2.1f, r * 2.1f, pivot = Offset.Zero)
+                        }) {
+                            drawPath(starPath, color = tint.copy(alpha = a * 0.95f))
+                        }
+                    } else {
+                        drawCircle(color = tint.copy(alpha = a * 0.85f), radius = r * 0.75f, center = center)
+                    }
+                }
+                else -> {
+                    drawCircle(color = tint.copy(alpha = a * 0.26f), radius = r * 2.4f, center = center)
+                    drawCircle(color = tint.copy(alpha = a * 0.85f), radius = r * 0.85f, center = center)
                 }
             }
         }
@@ -1240,6 +1843,132 @@ private fun SkipIcon(
                 close()
             }
             drawPath(path = tri, color = color)
+        }
+    }
+}
+
+private fun formatTimerSec(totalSec: Int): String {
+    val s = totalSec.coerceAtLeast(0)
+    val mins = s / 60
+    val secs = s % 60
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
+
+@Composable
+private fun AudioWaveRing(
+    isPlaying: Boolean,
+    accentColor: Color,
+    glowColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    val intensity by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = tween(420),
+        label = "waveRingIntensity"
+    )
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    phaseState.floatValue = (phaseState.floatValue + dt * 2.6f) % (2f * PI.toFloat() * 100f)
+                }
+                lastNanos = nanos
+            }
+        }
+    }
+
+    if (intensity <= 0.01f) return
+
+    Canvas(modifier = modifier) {
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val innerR = size.minDimension * 0.405f
+        val maxBar = size.minDimension * 0.088f
+        val phase = phaseState.floatValue
+        val count = 36
+        val step = (2.0 * PI / count).toFloat()
+        val strokeW = 2.dp.toPx()
+
+        for (i in 0 until count) {
+            val angle = i * step
+            val w1 = sin(phase * 1.4f + i * 0.52f)
+            val w2 = cos(phase * 0.9f - i * 0.87f)
+            val amp = (0.28f + 0.72f * ((w1 * 0.55f + w2 * 0.45f) * 0.5f + 0.5f)) * intensity
+            val len = maxBar * amp
+            val dx = cos(angle)
+            val dy = sin(angle)
+            val barColor = if (i % 2 == 0) glowColor else accentColor
+            drawLine(
+                color = barColor.copy(alpha = (0.25f + 0.52f * amp) * intensity),
+                start = Offset(c.x + dx * innerR, c.y + dy * innerR),
+                end = Offset(c.x + dx * (innerR + len), c.y + dy * (innerR + len)),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun VolumeIcon(
+    level: Float,
+    color: Color,
+    size: Dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val speaker = Path().apply {
+            moveTo(w * 0.10f, h * 0.38f)
+            lineTo(w * 0.30f, h * 0.38f)
+            lineTo(w * 0.52f, h * 0.18f)
+            lineTo(w * 0.52f, h * 0.82f)
+            lineTo(w * 0.30f, h * 0.62f)
+            lineTo(w * 0.10f, h * 0.62f)
+            close()
+        }
+        drawPath(path = speaker, color = color)
+        val stroke = (w * 0.095f).coerceAtLeast(1.4f)
+        if (level <= 0.01f) {
+            drawLine(
+                color = color.copy(alpha = 0.85f),
+                start = Offset(w * 0.66f, h * 0.34f),
+                end = Offset(w * 0.90f, h * 0.66f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = color.copy(alpha = 0.85f),
+                start = Offset(w * 0.90f, h * 0.34f),
+                end = Offset(w * 0.66f, h * 0.66f),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round
+            )
+        } else {
+            val cy = h * 0.50f
+            drawArc(
+                color = color.copy(alpha = 0.85f),
+                startAngle = -42f,
+                sweepAngle = 84f,
+                useCenter = false,
+                topLeft = Offset(w * 0.44f, cy - h * 0.22f),
+                size = Size(w * 0.28f, h * 0.44f),
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            if (level >= 0.45f) {
+                drawArc(
+                    color = color.copy(alpha = 0.72f),
+                    startAngle = -46f,
+                    sweepAngle = 92f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.46f, cy - h * 0.36f),
+                    size = Size(w * 0.46f, h * 0.72f),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
         }
     }
 }

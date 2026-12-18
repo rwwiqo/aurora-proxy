@@ -1144,6 +1144,45 @@ private fun DrawScope.drawMascotDust(
                     )
                 }
             }
+            "fireflies" -> {
+                val pulse = 0.3f + 0.7f * twinkle * twinkle
+                val fa = (alpha * pulse).coerceIn(0f, 1f)
+                drawCircle(
+                    color = Color(0xFFFFB732).copy(alpha = fa * 0.22f),
+                    radius = size * 2.8f,
+                    center = pos
+                )
+                drawCircle(
+                    color = Color(0xFFFFD86B).copy(alpha = fa * 0.52f),
+                    radius = size * 1.45f,
+                    center = pos
+                )
+                drawCircle(
+                    color = Color(0xFFFFF7D6).copy(alpha = (fa * 1.1f).coerceAtMost(0.96f)),
+                    radius = size * 0.58f,
+                    center = pos
+                )
+            }
+            "stars" -> {
+                if (mote.sparkle) {
+                    drawCircle(
+                        color = palette.particleTint.copy(alpha = alpha * 0.24f),
+                        radius = size * 2.0f,
+                        center = pos
+                    )
+                    drawMiniFourPointSparkle(
+                        center = pos,
+                        size = size * 1.55f,
+                        color = Color(0xFFFFF8E7).copy(alpha = (alpha * 1.05f).coerceAtMost(0.96f))
+                    )
+                } else {
+                    drawCircle(
+                        color = Color(0xFFFFF8E7).copy(alpha = alpha * 0.88f),
+                        radius = size * 0.52f,
+                        center = pos
+                    )
+                }
+            }
             else -> {
                 if (mote.sparkle) {
                     drawMiniFourPointSparkle(

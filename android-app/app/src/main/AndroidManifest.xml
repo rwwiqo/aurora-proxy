@@ -52,6 +52,18 @@
                 android:value="VPN service" />
         </service>
 
+        <!-- Quick Settings Tile для включения/выключения VPN из шторки в один тап -->
+        <service
+            android:name=".vpn.AuroraTileService"
+            android:icon="@drawable/ic_stat_aurora"
+            android:label="Aurora Proxy"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- NotificationListenerService для встроенного мини-плеера (MediaSessionManager) -->
         <service
             android:name=".media.AuroraMediaListenerService"

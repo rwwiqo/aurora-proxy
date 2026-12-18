@@ -8,10 +8,13 @@ import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,8 +51,8 @@ sealed interface UpdateStatus {
 
 @Immutable
 data class UpdateUiState(
-    val currentVersionName: String = "0.5.1",
-    val currentVersionCode: Long = 6L,
+    val currentVersionName: String = "0.5.2",
+    val currentVersionCode: Long = 7L,
     val status: UpdateStatus = UpdateStatus.Idle,
     val availableRelease: AppReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
@@ -114,6 +117,7 @@ object AppUpdateManager {
                     }
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 if (manual) {
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                         ?: "Не удалось проверить обновления"
@@ -187,6 +191,7 @@ object AppUpdateManager {
             downloadResult.onSuccess { apkFile ->
                 launchInstallerOrAskPermission(appContext, release, apkFile)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "Ошибка загрузки обновления"
                 _state.update { it.copy(status = UpdateStatus.Error(msg)) }
@@ -322,10 +327,10 @@ object AppUpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            val versionName = info.versionName ?: "0.5.1"
+            val versionName = info.versionName ?: "0.5.2"
             val versionCode = PackageInfoCompat.getLongVersionCode(info)
             versionName to versionCode
-        }.getOrElse { "0.5.1" to 6L }
+        }.getOrElse { "0.5.2" to 7L }
     }
 
     private fun fetchLatestRelease(feedUrl: String): AppReleaseInfo {
@@ -385,7 +390,7 @@ object AppUpdateManager {
         }
     }
 
-    private fun downloadFileWithProgress(
+    private suspend fun downloadFileWithProgress(
         urlString: String,
         target: File,
         onProgress: (Float) -> Unit
@@ -404,6 +409,7 @@ object AppUpdateManager {
                 java.io.BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { output ->
                     val buffer = ByteArray(128 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read == -1) break
                         output.write(buffer, 0, read)
@@ -425,6 +431,9 @@ object AppUpdateManager {
                 throw IllegalStateException("Пустой файл обновления")
             }
             onProgress(1f)
+        } catch (t: Throwable) {
+            runCatching { target.delete() }
+            throw t
         } finally {
             conn.disconnect()
         }

@@ -63,8 +63,18 @@ import com.aurora.proxy.update.AppUpdateManager
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_AUTO_CONNECT = "auto_connect"
+    }
+
+    private var tileAutoConnectState = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) == true) {
+            tileAutoConnectState.value = true
+            intent?.removeExtra(EXTRA_AUTO_CONNECT)
+        }
 
         val initialVisualConfig = AuroraVisualConfig.load(this)
         applyWindowThemeBackground(initialVisualConfig.themeId)
@@ -89,6 +99,15 @@ class MainActivity : ComponentActivity() {
                     var showSubscriptionScreen by remember { mutableStateOf(false) }
                     var refreshTrigger by remember { mutableIntStateOf(0) }
                     var pendingConnect by remember { mutableStateOf(false) }
+
+                    val tileAutoConnect by tileAutoConnectState
+                    LaunchedEffect(tileAutoConnect) {
+                        if (tileAutoConnect) {
+                            tileAutoConnectState.value = false
+                            showSubscriptionScreen = false
+                            pendingConnect = true
+                        }
+                    }
 
                     var showIntro by remember { mutableStateOf(true) }
                     var introPopped by remember { mutableStateOf(false) }
@@ -217,6 +236,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_AUTO_CONNECT, false)) {
+            tileAutoConnectState.value = true
+            intent.removeExtra(EXTRA_AUTO_CONNECT)
         }
     }
 

@@ -38,8 +38,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import com.aurora.proxy.platform.LocalContext
+import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,8 +71,8 @@ fun SubscriptionScreen(
     var successMessage by remember { mutableStateOf<String?>(null) }
     var savedSubs by remember { mutableStateOf(SubscriptionRepository.getSubscriptionEntries(context)) }
 
-    fun submit(connectAfterSave: Boolean) {
-        val trimmed = inputText.trim()
+    fun submit(rawOverride: String? = null) {
+        val trimmed = (rawOverride ?: inputText).trim()
         if (trimmed.isEmpty()) {
             errorMessage = strings.needInput
             successMessage = null
@@ -98,11 +99,29 @@ fun SubscriptionScreen(
                         append(strings.skippedProfiles(summary.skippedErrors))
                     }
                 }
-                onSaved(connectAfterSave)
+                onSaved(false)
             }.onFailure { err ->
                 errorMessage = (err.message ?: strings.connectFailed).take(350)
             }
         }
+    }
+
+    fun importFromClipboard() {
+        val clipText = runCatching {
+            val cb = Toolkit.getDefaultToolkit().systemClipboard
+            if (cb.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
+                (cb.getData(DataFlavor.stringFlavor) as? String)?.trim().orEmpty()
+            } else {
+                ""
+            }
+        }.getOrDefault("")
+        if (clipText.isEmpty()) {
+            errorMessage = strings.clipboardEmpty
+            successMessage = null
+            return
+        }
+        inputText = clipText
+        submit(rawOverride = clipText)
     }
 
     fun refreshOne(url: String) {
@@ -242,7 +261,7 @@ fun SubscriptionScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = { submit(connectAfterSave = false) },
+                    onClick = { importFromClipboard() },
                     enabled = !isLoading,
                     border = BorderStroke(1.dp, palette.glassBorder),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -250,11 +269,11 @@ fun SubscriptionScreen(
                     ),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(strings.save)
+                    Text(strings.pasteFromClipboard)
                 }
 
                 Button(
-                    onClick = { submit(connectAfterSave = true) },
+                    onClick = { submit() },
                     enabled = !isLoading,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.accent,
@@ -266,11 +285,11 @@ fun SubscriptionScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = Color(0xFF04140B)
+                            color = palette.backgroundTop
                         )
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(if (isLoading) strings.loading else strings.connectNow)
+                    Text(if (isLoading) strings.loading else strings.save)
                 }
             }
 

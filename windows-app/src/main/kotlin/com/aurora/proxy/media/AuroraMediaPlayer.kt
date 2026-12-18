@@ -6,10 +6,18 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.aurora.proxy.platform.DesktopContext
 import com.aurora.proxy.platform.DesktopPlatform
 import com.aurora.proxy.ui.theme.AuroraVisualConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.jetbrains.skia.Image as SkiaImage
 import org.json.JSONObject
 import java.awt.FileDialog
 import java.awt.Frame
@@ -33,21 +41,34 @@ data class MediaPlayerState(
     val sourceLabel: String = "",
     val coverBitmap: ImageBitmap? = null,
     val hasSession: Boolean = false,
-    val needsPermission: Boolean = false
+    val needsPermission: Boolean = false,
+    val volume: Float = 0.85f,
+    val sleepTimerRemainingSec: Int = 0
 )
 
 object AuroraMediaController {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(MediaPlayerState())
     val state: StateFlow<MediaPlayerState> = _state.asStateFlow()
 
     private val lock = Any()
     private var workerProcess: Process? = null
     private var workerWriter: BufferedWriter? = null
+    private var sleepTimerJob: Job? = null
     private var lastConfig: AuroraVisualConfig? = null
-    private var lastCoverKey: String = ""
-    private var cachedCover: ImageBitmap? = null
+    private var localVolume: Float = 0.85f
+    private var lastReportedVolume: Float = 0.85f
+
+    private val coverCache = object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+            return size > 16
+        }
+    }
+
     @Volatile private var pendingSeekPositionMs: Long = -1L
     @Volatile private var pendingSeekDeadlineMs: Long = 0L
+    @Volatile private var sleepTimerDeadlineMs: Long = 0L
+    @Volatile private var lastVolumeSetAtMs: Long = 0L
 
     init {
         Runtime.getRuntime().addShutdownHook(Thread {
@@ -62,8 +83,12 @@ object AuroraMediaController {
         synchronized(lock) {
             val prev = lastConfig
             lastConfig = config
+            if (prev == null || prev.playerVolume != config.playerVolume || prev.playerSource != config.playerSource) {
+                localVolume = config.playerVolume.coerceIn(0f, 1f)
+            }
 
             if (!config.playerEnabled) {
+                cancelSleepTimerLocked()
                 shutdownLocked()
                 _state.value = MediaPlayerState()
                 return
@@ -84,7 +109,11 @@ object AuroraMediaController {
                 sendCommandLocked("FILTER ${config.playerAppFilter}")
             }
             if (volChanged) {
-                sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, config.playerVolume.coerceIn(0f, 1f))}")
+                sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, localVolume)}")
+                if (config.playerSource == "local") {
+                    lastReportedVolume = localVolume
+                    _state.update { it.copy(volume = localVolume) }
+                }
             }
             if (loopChanged) {
                 sendCommandLocked("LOOP ${if (config.playerLoopLocal) 1 else 0}")
@@ -107,6 +136,12 @@ object AuroraMediaController {
             if (src == "local") sendCommandLocked("LOCAL_TOGGLE")
             else sendCommandLocked("SYS_PLAYPAUSE")
         }
+    }
+
+    private fun pausePlaybackLocked() {
+        val src = lastConfig?.playerSource ?: "system"
+        if (src == "local") sendCommandLocked("LOCAL_PAUSE")
+        else sendCommandLocked("SYS_PAUSE")
     }
 
     fun skipNext() {
@@ -146,6 +181,101 @@ object AuroraMediaController {
         }
     }
 
+    fun seekBy(deltaMs: Long) {
+        val st = _state.value
+        if (st.durationMs <= 0L) return
+        val targetMs = (st.positionMs + deltaMs).coerceIn(0L, st.durationMs)
+        seekToMs(targetMs)
+    }
+
+    fun seekToMs(positionMs: Long) {
+        val rawTarget = positionMs.coerceAtLeast(0L)
+        synchronized(lock) {
+            val src = lastConfig?.playerSource ?: "system"
+            val dur = _state.value.durationMs
+            val targetMs = if (dur > 0L) rawTarget.coerceIn(0L, dur) else rawTarget
+            pendingSeekPositionMs = targetMs
+            pendingSeekDeadlineMs = System.currentTimeMillis() + 1600L
+            _state.update { it.copy(positionMs = targetMs) }
+            if (src == "local") {
+                sendCommandLocked("LOCAL_SEEK_MS $targetMs")
+            } else {
+                sendCommandLocked("SYS_SEEK_MS $targetMs")
+            }
+        }
+    }
+
+    fun setVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        synchronized(lock) {
+            lastReportedVolume = clamped
+            lastVolumeSetAtMs = System.currentTimeMillis()
+            _state.update { it.copy(volume = clamped) }
+            val src = lastConfig?.playerSource ?: "system"
+            if (src == "local") {
+                localVolume = clamped
+                sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, clamped)}")
+            } else {
+                sendCommandLocked("SYS_VOLUME ${"%.2f".format(java.util.Locale.US, clamped)}")
+            }
+        }
+    }
+
+    fun cycleSleepTimer() {
+        synchronized(lock) {
+            val curSec = currentSleepRemainingSec()
+            val nextMin = when {
+                curSec <= 0 -> 15
+                curSec <= 15 * 60 -> 30
+                curSec <= 30 * 60 -> 60
+                else -> 0
+            }
+            if (nextMin == 0) {
+                cancelSleepTimerLocked()
+            } else {
+                sleepTimerDeadlineMs = System.currentTimeMillis() + nextMin * 60_000L
+                _state.update { it.copy(sleepTimerRemainingSec = nextMin * 60) }
+                ensureSleepTimerJobLocked()
+            }
+        }
+    }
+
+    private fun currentSleepRemainingSec(): Int {
+        val deadline = sleepTimerDeadlineMs
+        if (deadline <= 0L) return 0
+        val remMs = deadline - System.currentTimeMillis()
+        return if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
+    }
+
+    private fun cancelSleepTimerLocked() {
+        sleepTimerDeadlineMs = 0L
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _state.update { it.copy(sleepTimerRemainingSec = 0) }
+    }
+
+    private fun ensureSleepTimerJobLocked() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = scope.launch {
+            while (isActive) {
+                val rem = currentSleepRemainingSec()
+                if (rem <= 0) {
+                    synchronized(lock) {
+                        if (sleepTimerDeadlineMs > 0L) {
+                            sleepTimerDeadlineMs = 0L
+                            pausePlaybackLocked()
+                            _state.update { it.copy(sleepTimerRemainingSec = 0) }
+                        }
+                    }
+                    break
+                } else {
+                    _state.update { it.copy(sleepTimerRemainingSec = rem) }
+                }
+                delay(1000L)
+            }
+        }
+    }
+
     fun openPermissionSettings(@Suppress("UNUSED_PARAMETER") context: DesktopContext) {
         // Windows SMTC does not require special user permissions.
     }
@@ -180,6 +310,7 @@ object AuroraMediaController {
 
     fun shutdown() {
         synchronized(lock) {
+            cancelSleepTimerLocked()
             shutdownLocked()
         }
     }
@@ -238,6 +369,13 @@ object AuroraMediaController {
         }
     }
 
+    private fun decodeCoverBytes(bytes: ByteArray): ImageBitmap? {
+        // Skiko natively decodes WebP, PNG, JPEG, GIF, BMP, ICO — fixes WebP covers from browsers/Spotify/Yandex
+        val skia = runCatching { SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+        if (skia != null) return skia
+        return runCatching { ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap() }.getOrNull()
+    }
+
     private fun handleStateJson(raw: String) {
         runCatching {
             val obj = JSONObject(raw)
@@ -249,25 +387,23 @@ object AuroraMediaController {
             val src = obj.optString("src", "")
             val hasSession = obj.optBoolean("has", false)
             val coverB64 = obj.optString("cover", "")
+            val reportedVol = obj.optDouble("vol", -1.0).toFloat()
             val coverKey = "$title|$artist|$src"
 
-            val bmp: ImageBitmap? = when {
-                coverB64.isNotBlank() -> {
-                    val decoded = runCatching {
-                        val bytes = Base64.getDecoder().decode(coverB64)
-                        ImageIO.read(ByteArrayInputStream(bytes))?.toComposeImageBitmap()
-                    }.getOrNull()
-                    if (decoded != null) {
-                        lastCoverKey = coverKey
-                        cachedCover = decoded
+            val bmp: ImageBitmap? = synchronized(lock) {
+                when {
+                    coverB64.isNotBlank() -> {
+                        val decoded = runCatching {
+                            val bytes = Base64.getDecoder().decode(coverB64)
+                            decodeCoverBytes(bytes)
+                        }.getOrNull()
+                        if (decoded != null) {
+                            coverCache[coverKey] = decoded
+                        }
+                        decoded ?: coverCache[coverKey]
                     }
-                    decoded ?: cachedCover
-                }
-                coverKey == lastCoverKey && hasSession -> cachedCover
-                else -> {
-                    lastCoverKey = ""
-                    cachedCover = null
-                    null
+                    hasSession -> coverCache[coverKey]
+                    else -> null
                 }
             }
 
@@ -284,6 +420,15 @@ object AuroraMediaController {
                 posMs
             }
 
+            val finalVol = if (nowMs - lastVolumeSetAtMs < 600L) {
+                lastReportedVolume
+            } else if (reportedVol in 0f..1f) {
+                lastReportedVolume = reportedVol
+                reportedVol
+            } else {
+                lastReportedVolume
+            }
+
             _state.update {
                 MediaPlayerState(
                     title = title,
@@ -294,7 +439,9 @@ object AuroraMediaController {
                     sourceLabel = src,
                     coverBitmap = bmp,
                     hasSession = hasSession,
-                    needsPermission = false
+                    needsPermission = false,
+                    volume = finalVol,
+                    sleepTimerRemainingSec = currentSleepRemainingSec()
                 )
             }
         }
@@ -309,6 +456,73 @@ object AuroraMediaController {
         Add-Type -AssemblyName System.Drawing
         Add-Type -AssemblyName PresentationCore
         Add-Type -AssemblyName WindowsBase
+
+        try {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class AuroraWinAudio {
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {
+        int NotImpl1();
+        [PreserveSig]
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+    }
+
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {
+        [PreserveSig]
+        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    }
+
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume {
+        int RegisterControlChangeNotify(IntPtr pNotify);
+        int UnregisterControlChangeNotify(IntPtr pNotify);
+        int GetChannelCount(out uint pnChannelCount);
+        int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+        int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+        int GetMasterVolumeLevel(out float pfLevelDB);
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+    }
+
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    class MMDeviceEnumeratorComObject {}
+
+    private static IAudioEndpointVolume GetEndpoint() {
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice device;
+        enumerator.GetDefaultAudioEndpoint(0, 1, out device);
+        if (device == null) return null;
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        object obj;
+        device.Activate(ref iid, 23, IntPtr.Zero, out obj);
+        return obj as IAudioEndpointVolume;
+    }
+
+    public static float GetVolume() {
+        try {
+            var ep = GetEndpoint();
+            if (ep == null) return -1f;
+            float v;
+            ep.GetMasterVolumeLevelScalar(out v);
+            return v;
+        } catch { return -1f; }
+    }
+
+    public static void SetVolume(float level) {
+        try {
+            var ep = GetEndpoint();
+            if (ep == null) return;
+            Guid ctx = Guid.Empty;
+            float clamped = Math.Max(0f, Math.Min(1f, level));
+            ep.SetMasterVolumeLevelScalar(clamped, ref ctx);
+        } catch {}
+    }
+}
+"@
+        } catch {}
 
         ${'$'}asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
             ${'$'}_.Name -eq 'AsTask' -and ${'$'}_.GetParameters().Count -eq 1 -and ${'$'}_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
@@ -380,7 +594,7 @@ object AuroraMediaController {
                         ${'$'}ms = New-Object System.IO.MemoryStream
                         ${'$'}netStream.CopyTo(${'$'}ms)
                         ${'$'}bytes = ${'$'}ms.ToArray()
-                        if (${'$'}bytes.Length -gt 0 -and ${'$'}bytes.Length -lt 1500000) {
+                        if (${'$'}bytes.Length -gt 0 -and ${'$'}bytes.Length -lt 4500000) {
                             ${'$'}ms.Position = 0
                             try {
                                 ${'$'}img = [System.Drawing.Image]::FromStream(${'$'}ms)
@@ -397,8 +611,10 @@ object AuroraMediaController {
                     }
                 } catch {}
             }
-            if (${'$'}thumbMetaCache.Count -gt 30) { ${'$'}thumbMetaCache.Clear() }
-            ${'$'}thumbMetaCache[${'$'}key] = ${'$'}res
+            if (${'$'}res.b64 -ne '') {
+                if (${'$'}thumbMetaCache.Count -gt 30) { ${'$'}thumbMetaCache.Clear() }
+                ${'$'}thumbMetaCache[${'$'}key] = ${'$'}res
+            }
             return ${'$'}res
         }
 
@@ -427,7 +643,6 @@ object AuroraMediaController {
             if (${'$'}null -eq ${'$'}s) { return ${'$'}false }
             try {
                 ${'$'}pb = ${'$'}s.GetPlaybackInfo()
-                # Skip explicit Video playback type (PlaybackType.Video == 2)
                 if (${'$'}null -ne ${'$'}pb -and ${'$'}null -ne ${'$'}pb.PlaybackType -and ${'$'}pb.PlaybackType.value__ -eq 2) {
                     return ${'$'}false
                 }
@@ -449,8 +664,6 @@ object AuroraMediaController {
                     if (Has-VideoBrowserWindow ${'$'}props.Title) { return ${'$'}false }
                     ${'$'}tKey = "${'$'}aid|" + ('' + ${'$'}props.Title) + "|" + ('' + ${'$'}props.Artist)
                     ${'$'}info = Get-ThumbInfo ${'$'}tKey ${'$'}props.Thumbnail
-                    # YouTube (16:9 ~1.78 / 4:3 ~1.33) & TikTok/Shorts (9:16 ~0.56) are non-square;
-                    # SoundCloud / Spotify / Yandex Music / VK Music / YouTube Music covers are square (~1.0)
                     if (${'$'}info.hasImg -and (${'$'}info.ratio -gt 1.22 -or ${'$'}info.ratio -lt 0.82)) {
                         return ${'$'}false
                     }
@@ -463,7 +676,6 @@ object AuroraMediaController {
             if (${'$'}null -eq ${'$'}smtc) { return ${'$'}null }
             ${'$'}sessions = ${'$'}smtc.GetSessions()
             if (${'$'}null -eq ${'$'}sessions -or ${'$'}sessions.Count -eq 0) { return ${'$'}null }
-            # Prefer an actively playing music session first
             foreach (${'$'}s in ${'$'}sessions) {
                 ${'$'}pb = ${'$'}s.GetPlaybackInfo()
                 if (${'$'}null -ne ${'$'}pb -and ${'$'}pb.PlaybackStatus.value__ -eq 4) {
@@ -471,7 +683,6 @@ object AuroraMediaController {
                     if (Is-MusicSession ${'$'}s ${'$'}p) { return ${'$'}s }
                 }
             }
-            # Fallback to current session if it is music
             ${'$'}cur = ${'$'}smtc.GetCurrentSession()
             if (${'$'}null -ne ${'$'}cur) {
                 ${'$'}p = AwaitOp (${'$'}cur.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
@@ -503,7 +714,7 @@ object AuroraMediaController {
             return 'Music'
         }
 
-        function Emit-State(${'$'}title, ${'$'}artist, ${'$'}playing, ${'$'}pos, ${'$'}dur, ${'$'}src, ${'$'}has, ${'$'}cover) {
+        function Emit-State(${'$'}title, ${'$'}artist, ${'$'}playing, ${'$'}pos, ${'$'}dur, ${'$'}src, ${'$'}has, ${'$'}cover, ${'$'}vol) {
             ${'$'}payload = @{
                 title = ${'$'}title
                 artist = ${'$'}artist
@@ -513,6 +724,7 @@ object AuroraMediaController {
                 src = ${'$'}src
                 has = [bool]${'$'}has
                 cover = ${'$'}cover
+                vol = [double]${'$'}vol
             } | ConvertTo-Json -Compress
             [Console]::Out.WriteLine("STATE " + ${'$'}payload)
             [Console]::Out.Flush()
@@ -520,7 +732,7 @@ object AuroraMediaController {
 
         ${'$'}tick = 0
         while (${'$'}running) {
-            ${'$'}cmd = ''
+            ${'$'}cmd = ${'$'}null
             while (${'$'}cmdQueue.TryDequeue([ref]${'$'}cmd)) {
                 if (${'$'}cmd -eq 'QUIT') {
                     ${'$'}running = ${'$'}false
@@ -543,6 +755,11 @@ object AuroraMediaController {
                     if ([double]::TryParse(${'$'}cmd.Substring(7).Trim(), [System.Globalization.CultureInfo]::InvariantCulture, [ref]${'$'}v)) {
                         ${'$'}mp.Volume = [Math]::Max(0.0, [Math]::Min(1.0, ${'$'}v))
                     }
+                } elseif (${'$'}cmd -like 'SYS_VOLUME *') {
+                    ${'$'}v = 0.85
+                    if ([double]::TryParse(${'$'}cmd.Substring(11).Trim(), [System.Globalization.CultureInfo]::InvariantCulture, [ref]${'$'}v)) {
+                        try { [AuroraWinAudio]::SetVolume([float]${'$'}v) } catch {}
+                    }
                 } elseif (${'$'}cmd -like 'LOOP *') {
                     ${'$'}loopLocal = (${'$'}cmd.Substring(5).Trim() -eq '1')
                 } elseif (${'$'}cmd -like 'LOAD_B64 *') {
@@ -562,6 +779,11 @@ object AuroraMediaController {
                     ${'$'}localPath = ''
                     ${'$'}localTitle = ''
                     ${'$'}localPlaying = ${'$'}false
+                } elseif (${'$'}cmd -eq 'LOCAL_PAUSE') {
+                    if (${'$'}localPath -ne '' -and ${'$'}localPlaying) {
+                        ${'$'}mp.Pause()
+                        ${'$'}localPlaying = ${'$'}false
+                    }
                 } elseif (${'$'}cmd -eq 'LOCAL_TOGGLE') {
                     if (${'$'}localPath -ne '') {
                         if (${'$'}localPlaying) {
@@ -570,6 +792,18 @@ object AuroraMediaController {
                         } else {
                             ${'$'}mp.Play()
                             ${'$'}localPlaying = ${'$'}true
+                        }
+                    }
+                } elseif (${'$'}cmd -like 'LOCAL_SEEK_MS *') {
+                    if (${'$'}localPath -ne '') {
+                        ${'$'}ms = 0L
+                        if ([long]::TryParse(${'$'}cmd.Substring(14).Trim(), [ref]${'$'}ms)) {
+                            ${'$'}clampedMs = [Math]::Max(0L, ${'$'}ms)
+                            if (${'$'}mp.NaturalDuration.HasTimeSpan) {
+                                ${'$'}maxMs = [long]${'$'}mp.NaturalDuration.TimeSpan.TotalMilliseconds
+                                if (${'$'}maxMs -gt 0) { ${'$'}clampedMs = [Math]::Min(${'$'}clampedMs, ${'$'}maxMs) }
+                            }
+                            ${'$'}mp.Position = [TimeSpan]::FromMilliseconds(${'$'}clampedMs)
                         }
                     }
                 } elseif (${'$'}cmd -like 'LOCAL_SEEK *') {
@@ -583,12 +817,32 @@ object AuroraMediaController {
                 } elseif (${'$'}cmd -eq 'SYS_PLAYPAUSE') {
                     ${'$'}s = Pick-SmtcSession
                     if (${'$'}null -ne ${'$'}s) { [void]${'$'}s.TryTogglePlayPauseAsync() }
+                } elseif (${'$'}cmd -eq 'SYS_PAUSE') {
+                    ${'$'}s = Pick-SmtcSession
+                    if (${'$'}null -ne ${'$'}s) { [void]${'$'}s.TryPauseAsync() }
                 } elseif (${'$'}cmd -eq 'SYS_NEXT') {
                     ${'$'}s = Pick-SmtcSession
                     if (${'$'}null -ne ${'$'}s) { [void]${'$'}s.TrySkipNextAsync() }
                 } elseif (${'$'}cmd -eq 'SYS_PREV') {
                     ${'$'}s = Pick-SmtcSession
                     if (${'$'}null -ne ${'$'}s) { [void]${'$'}s.TrySkipPreviousAsync() }
+                } elseif (${'$'}cmd -like 'SYS_SEEK_MS *') {
+                    ${'$'}s = Pick-SmtcSession
+                    if (${'$'}null -ne ${'$'}s) {
+                        ${'$'}ms = 0L
+                        if ([long]::TryParse(${'$'}cmd.Substring(12).Trim(), [ref]${'$'}ms)) {
+                            ${'$'}clampedMs = [Math]::Max(0L, ${'$'}ms)
+                            ${'$'}targetTicks = [long](${'$'}clampedMs * 10000L)
+                            ${'$'}tl = ${'$'}s.GetTimelineProperties()
+                            if (${'$'}null -ne ${'$'}tl) {
+                                ${'$'}baseTicks = ${'$'}tl.StartTime.Ticks
+                                if (${'$'}baseTicks -gt 0) { ${'$'}targetTicks += ${'$'}baseTicks }
+                                ${'$'}endTicks = ${'$'}tl.EndTime.Ticks
+                                if (${'$'}endTicks -gt 0 -and ${'$'}targetTicks -gt ${'$'}endTicks) { ${'$'}targetTicks = ${'$'}endTicks }
+                            }
+                            [void]${'$'}s.TryChangePlaybackPositionAsync(${'$'}targetTicks)
+                        }
+                    }
                 } elseif (${'$'}cmd -like 'SYS_SEEK *') {
                     ${'$'}s = Pick-SmtcSession
                     if (${'$'}null -ne ${'$'}s) {
@@ -608,7 +862,6 @@ object AuroraMediaController {
 
             if (-not ${'$'}running) { break }
 
-            # Pump WPF dispatcher messages for MediaPlayer events
             try {
                 [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke(
                     [System.Windows.Threading.DispatcherPriority]::Background,
@@ -633,11 +886,15 @@ object AuroraMediaController {
                             ${'$'}localPlaying = ${'$'}false
                         }
                     }
-                    Emit-State ${'$'}localTitle 'Local Audio' ${'$'}localPlaying ${'$'}posMs ${'$'}durMs 'Local' ${'$'}true ''
+                    Emit-State ${'$'}localTitle 'Local Audio' ${'$'}localPlaying ${'$'}posMs ${'$'}durMs 'Local' ${'$'}true '' ${'$'}mp.Volume
                 } else {
-                    Emit-State '' '' ${'$'}false 0 0 'Local' ${'$'}false ''
+                    Emit-State '' '' ${'$'}false 0 0 'Local' ${'$'}false '' ${'$'}mp.Volume
                 }
             } else {
+                ${'$'}sysVol = -1.0
+                if ((${'$'}tick % 2) -eq 0) {
+                    try { ${'$'}sysVol = [AuroraWinAudio]::GetVolume() } catch { ${'$'}sysVol = -1.0 }
+                }
                 ${'$'}s = Pick-SmtcSession
                 if (${'$'}null -ne ${'$'}s) {
                     ${'$'}props = AwaitOp (${'$'}s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
@@ -669,11 +926,13 @@ object AuroraMediaController {
                     ${'$'}coverB64 = ''
                     if (${'$'}coverKey -ne ${'$'}lastCoverKey -and ${'$'}null -ne ${'$'}props -and ${'$'}null -ne ${'$'}props.Thumbnail) {
                         ${'$'}coverB64 = Read-ThumbBase64 ("${'$'}rawAid|" + ${'$'}title + "|" + ${'$'}artist) ${'$'}props.Thumbnail
-                        ${'$'}lastCoverKey = ${'$'}coverKey
+                        if (${'$'}coverB64 -ne '') {
+                            ${'$'}lastCoverKey = ${'$'}coverKey
+                        }
                     }
-                    Emit-State ${'$'}title ${'$'}artist ${'$'}playing ${'$'}posMs ${'$'}durMs ${'$'}srcName (${'$'}title -ne '' -or ${'$'}artist -ne '') ${'$'}coverB64
+                    Emit-State ${'$'}title ${'$'}artist ${'$'}playing ${'$'}posMs ${'$'}durMs ${'$'}srcName (${'$'}title -ne '' -or ${'$'}artist -ne '') ${'$'}coverB64 ${'$'}sysVol
                 } else {
-                    Emit-State '' '' ${'$'}false 0 0 '' ${'$'}false ''
+                    Emit-State '' '' ${'$'}false 0 0 '' ${'$'}false '' ${'$'}sysVol
                 }
             }
 
