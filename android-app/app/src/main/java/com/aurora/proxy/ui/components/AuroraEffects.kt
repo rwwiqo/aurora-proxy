@@ -690,6 +690,7 @@ fun LiquidGlassCard(
     shape: Shape = RoundedCornerShape(22.dp),
     rainbowHighlight: Boolean = false,
     borderWidth: Dp = 1.dp,
+    animatedSheen: Boolean = true,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -711,6 +712,7 @@ fun LiquidGlassCard(
             borderWidth = 1.65.dp,
             borderBrush = themedBrush,
             rainbow = true,
+            animatedSheen = animatedSheen,
             onClick = onClick,
             content = content
         )
@@ -729,6 +731,7 @@ fun LiquidGlassCard(
             borderWidth = if (showOutline) borderWidth else 0.5.dp,
             borderBrush = standard,
             rainbow = false,
+            animatedSheen = animatedSheen,
             onClick = onClick,
             content = content
         )
@@ -742,6 +745,7 @@ private fun GlassSurface(
     borderWidth: Dp,
     borderBrush: Brush,
     rainbow: Boolean,
+    animatedSheen: Boolean,
     onClick: (() -> Unit)?,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -757,7 +761,7 @@ private fun GlassSurface(
         label = "glassScale"
     )
 
-    val sheenState = if (config.liquidGlass) {
+    val sheenState = if (config.liquidGlass && animatedSheen) {
         val sheenTransition = rememberInfiniteTransition(label = "glassSheen")
         sheenTransition.animateFloat(
             initialValue = 0f,
@@ -827,17 +831,19 @@ private fun GlassSurface(
                 onDrawBehind {
                     drawRect(topSpecular)
                     drawRect(cornerGlow)
-                    val sheen = sheenState?.value ?: 0f
-                    val band = size.width * 0.55f
-                    val travel = size.width * 2.4f
-                    val startX = -band + sheen * travel
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = sheenColors,
-                            start = Offset(startX, size.height),
-                            end = Offset(startX + band, 0f)
+                    if (sheenState != null) {
+                        val sheen = sheenState.value
+                        val band = size.width * 0.55f
+                        val travel = size.width * 2.4f
+                        val startX = -band + sheen * travel
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = sheenColors,
+                                start = Offset(startX, size.height),
+                                end = Offset(startX + band, 0f)
+                            )
                         )
-                    )
+                    }
                     drawRect(bottomInnerShadow)
                 }
             }

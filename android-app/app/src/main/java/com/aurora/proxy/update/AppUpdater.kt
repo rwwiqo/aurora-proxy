@@ -51,8 +51,8 @@ sealed interface UpdateStatus {
 
 @Immutable
 data class UpdateUiState(
-    val currentVersionName: String = "0.5.2",
-    val currentVersionCode: Long = 7L,
+    val currentVersionName: String = "0.5.3",
+    val currentVersionCode: Long = 8L,
     val status: UpdateStatus = UpdateStatus.Idle,
     val availableRelease: AppReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
@@ -327,10 +327,10 @@ object AppUpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            val versionName = info.versionName ?: "0.5.2"
+            val versionName = info.versionName ?: "0.5.3"
             val versionCode = PackageInfoCompat.getLongVersionCode(info)
             versionName to versionCode
-        }.getOrElse { "0.5.2" to 7L }
+        }.getOrElse { "0.5.3" to 8L }
     }
 
     private fun fetchLatestRelease(feedUrl: String): AppReleaseInfo {

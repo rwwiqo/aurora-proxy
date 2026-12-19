@@ -57,7 +57,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SubscriptionScreen(
     onBack: () -> Unit,
-    onSaved: (connectNow: Boolean) -> Unit
+    onSaved: (connectNow: Boolean) -> Unit,
+    onChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -84,13 +85,18 @@ fun SubscriptionScreen(
         successMessage = null
 
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                SubscriptionRepository.importInput(context, trimmed)
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    SubscriptionRepository.importInput(context, trimmed)
+                }
+            } finally {
+                isLoading = false
             }
-            isLoading = false
 
             result.onSuccess { summary ->
-                savedSubs = SubscriptionRepository.getSubscriptionEntries(context)
+                savedSubs = withContext(Dispatchers.IO) {
+                    SubscriptionRepository.getSubscriptionEntries(context)
+                }
                 inputText = ""
                 successMessage = buildString {
                     append(strings.importedProfiles(summary.addedCount))
@@ -130,12 +136,18 @@ fun SubscriptionScreen(
         errorMessage = null
         successMessage = null
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                SubscriptionRepository.refreshSingleSubscription(context, url)
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    SubscriptionRepository.refreshSingleSubscription(context, url)
+                }
+            } finally {
+                refreshingUrl = null
             }
-            refreshingUrl = null
             result.onSuccess { summary ->
-                savedSubs = SubscriptionRepository.getSubscriptionEntries(context)
+                savedSubs = withContext(Dispatchers.IO) {
+                    SubscriptionRepository.getSubscriptionEntries(context)
+                }
+                onChanged()
                 successMessage = strings.subscriptionUpdated(summary.totalParsed)
             }.onFailure { err ->
                 errorMessage = (err.message ?: strings.refreshError).take(350)
@@ -307,8 +319,13 @@ fun SubscriptionScreen(
                     )
                     TextButton(
                         onClick = {
-                            SubscriptionRepository.clearSavedSubscriptionUrls(context)
-                            savedSubs = emptyList()
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    SubscriptionRepository.clearSavedSubscriptionUrls(context)
+                                }
+                                savedSubs = emptyList()
+                                onChanged()
+                            }
                         },
                         enabled = !isLoading && refreshingUrl == null
                     ) {
@@ -393,8 +410,18 @@ fun SubscriptionScreen(
                                 }
                                 TextButton(
                                     onClick = {
-                                        SubscriptionRepository.removeSubscription(context, entry.url)
-                                        savedSubs = SubscriptionRepository.getSubscriptionEntries(context)
+                                        scope.launch {
+                                            refreshingUrl = entry.url
+                                            try {
+                                                savedSubs = withContext(Dispatchers.IO) {
+                                                    SubscriptionRepository.removeSubscription(context, entry.url)
+                                                    SubscriptionRepository.getSubscriptionEntries(context)
+                                                }
+                                                onChanged()
+                                            } finally {
+                                                refreshingUrl = null
+                                            }
+                                        }
                                     },
                                     enabled = !isLoading && refreshingUrl == null
                                 ) {

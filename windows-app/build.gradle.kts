@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.aurora.proxy"
-version = "0.5.2"
+version = "0.5.3"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -49,7 +49,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Aurora Proxy"
-            packageVersion = "0.5.2"
+            packageVersion = "0.5.3"
             description = "Aurora Proxy — VPN & Proxy Client"
             vendor = "Aurora"
 

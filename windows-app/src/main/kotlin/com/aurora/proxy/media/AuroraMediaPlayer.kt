@@ -69,6 +69,7 @@ object AuroraMediaController {
     @Volatile private var pendingSeekDeadlineMs: Long = 0L
     @Volatile private var sleepTimerDeadlineMs: Long = 0L
     @Volatile private var lastVolumeSetAtMs: Long = 0L
+    @Volatile private var lastTrackKey: String = ""
 
     init {
         Runtime.getRuntime().addShutdownHook(Thread {
@@ -80,61 +81,66 @@ object AuroraMediaController {
         @Suppress("UNUSED_PARAMETER") context: DesktopContext,
         config: AuroraVisualConfig
     ) {
-        synchronized(lock) {
-            val prev = lastConfig
-            lastConfig = config
-            if (prev == null || prev.playerVolume != config.playerVolume || prev.playerSource != config.playerSource) {
-                localVolume = config.playerVolume.coerceIn(0f, 1f)
-            }
-
-            if (!config.playerEnabled) {
-                cancelSleepTimerLocked()
-                shutdownLocked()
-                _state.value = MediaPlayerState()
-                return
-            }
-
-            ensureWorkerRunningLocked()
-
-            val modeChanged = prev == null || prev.playerSource != config.playerSource
-            val filterChanged = prev == null || prev.playerAppFilter != config.playerAppFilter
-            val fileChanged = prev == null || prev.playerLocalPath != config.playerLocalPath
-            val volChanged = prev == null || kotlin.math.abs(prev.playerVolume - config.playerVolume) > 0.01f
-            val loopChanged = prev == null || prev.playerLoopLocal != config.playerLoopLocal
-
-            if (modeChanged) {
-                sendCommandLocked("MODE ${config.playerSource}")
-            }
-            if (filterChanged) {
-                sendCommandLocked("FILTER ${config.playerAppFilter}")
-            }
-            if (volChanged) {
-                sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, localVolume)}")
-                if (config.playerSource == "local") {
-                    lastReportedVolume = localVolume
-                    _state.update { it.copy(volume = localVolume) }
+        scope.launch {
+            synchronized(lock) {
+                val prev = lastConfig
+                lastConfig = config
+                if (prev == null || prev.playerVolume != config.playerVolume || prev.playerSource != config.playerSource) {
+                    localVolume = config.playerVolume.coerceIn(0f, 1f)
                 }
-            }
-            if (loopChanged) {
-                sendCommandLocked("LOOP ${if (config.playerLoopLocal) 1 else 0}")
-            }
-            if (config.playerSource == "local" && (fileChanged || modeChanged)) {
-                if (config.playerLocalPath.isNotBlank() && File(config.playerLocalPath).exists()) {
-                    val b64 = Base64.getEncoder().encodeToString(config.playerLocalPath.toByteArray(Charsets.UTF_8))
-                    sendCommandLocked("LOAD_B64 $b64")
-                } else {
-                    sendCommandLocked("LOCAL_STOP")
+
+                if (!config.playerEnabled) {
+                    cancelSleepTimerLocked()
+                    shutdownLocked()
+                    _state.value = MediaPlayerState()
+                    return@launch
+                }
+
+                ensureWorkerRunningLocked()
+
+                val modeChanged = prev == null || prev.playerSource != config.playerSource
+                val filterChanged = prev == null || prev.playerAppFilter != config.playerAppFilter
+                val fileChanged = prev == null || prev.playerLocalPath != config.playerLocalPath
+                val volChanged = prev == null || kotlin.math.abs(prev.playerVolume - config.playerVolume) > 0.01f
+                val loopChanged = prev == null || prev.playerLoopLocal != config.playerLoopLocal
+
+                if (modeChanged) {
+                    sendCommandLocked("MODE ${config.playerSource}")
+                }
+                if (filterChanged) {
+                    sendCommandLocked("FILTER ${config.playerAppFilter}")
+                }
+                if (volChanged) {
+                    sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, localVolume)}")
+                    if (config.playerSource == "local") {
+                        lastReportedVolume = localVolume
+                        _state.update { it.copy(volume = localVolume) }
+                    }
+                }
+                if (loopChanged) {
+                    sendCommandLocked("LOOP ${if (config.playerLoopLocal) 1 else 0}")
+                }
+                if (config.playerSource == "local" && (fileChanged || modeChanged)) {
+                    if (config.playerLocalPath.isNotBlank() && File(config.playerLocalPath).exists()) {
+                        val b64 = Base64.getEncoder().encodeToString(config.playerLocalPath.toByteArray(Charsets.UTF_8))
+                        sendCommandLocked("LOAD_B64 $b64")
+                    } else {
+                        sendCommandLocked("LOCAL_STOP")
+                    }
                 }
             }
         }
     }
 
     fun togglePlayPause() {
-        synchronized(lock) {
-            pendingSeekPositionMs = -1L
-            val src = lastConfig?.playerSource ?: "system"
-            if (src == "local") sendCommandLocked("LOCAL_TOGGLE")
-            else sendCommandLocked("SYS_PLAYPAUSE")
+        _state.update { if (it.hasSession) it.copy(isPlaying = !it.isPlaying) else it }
+        scope.launch {
+            synchronized(lock) {
+                pendingSeekPositionMs = -1L
+                val src = lastConfig?.playerSource ?: "system"
+                if (src == "local") sendCommandLocked("LOCAL_TOGGLE")
+                else sendCommandLocked("SYS_PLAYPAUSE")
+            }
         }
     }
 
@@ -145,38 +151,44 @@ object AuroraMediaController {
     }
 
     fun skipNext() {
-        synchronized(lock) {
-            pendingSeekPositionMs = -1L
-            val src = lastConfig?.playerSource ?: "system"
-            if (src == "local") sendCommandLocked("LOCAL_SEEK 0.0")
-            else sendCommandLocked("SYS_NEXT")
+        scope.launch {
+            synchronized(lock) {
+                pendingSeekPositionMs = -1L
+                val src = lastConfig?.playerSource ?: "system"
+                if (src == "local") sendCommandLocked("LOCAL_SEEK 0.0")
+                else sendCommandLocked("SYS_NEXT")
+            }
         }
     }
 
     fun skipPrevious() {
-        synchronized(lock) {
-            pendingSeekPositionMs = -1L
-            val src = lastConfig?.playerSource ?: "system"
-            if (src == "local") sendCommandLocked("LOCAL_SEEK 0.0")
-            else sendCommandLocked("SYS_PREV")
+        scope.launch {
+            synchronized(lock) {
+                pendingSeekPositionMs = -1L
+                val src = lastConfig?.playerSource ?: "system"
+                if (src == "local") sendCommandLocked("LOCAL_SEEK 0.0")
+                else sendCommandLocked("SYS_PREV")
+            }
         }
     }
 
     fun seekTo(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
-        synchronized(lock) {
-            val src = lastConfig?.playerSource ?: "system"
-            val dur = _state.value.durationMs
-            if (dur > 0L) {
-                val targetMs = (dur * clamped).toLong().coerceIn(0L, dur)
-                pendingSeekPositionMs = targetMs
-                pendingSeekDeadlineMs = System.currentTimeMillis() + 900L
-                _state.update { it.copy(positionMs = targetMs) }
-            }
-            if (src == "local") {
-                sendCommandLocked("LOCAL_SEEK ${"%.4f".format(java.util.Locale.US, clamped)}")
-            } else {
-                sendCommandLocked("SYS_SEEK ${"%.4f".format(java.util.Locale.US, clamped)}")
+        val dur = _state.value.durationMs
+        if (dur > 0L) {
+            val targetMs = (dur * clamped).toLong().coerceIn(0L, dur)
+            pendingSeekPositionMs = targetMs
+            pendingSeekDeadlineMs = System.currentTimeMillis() + 1800L
+            _state.update { it.copy(positionMs = targetMs) }
+        }
+        scope.launch {
+            synchronized(lock) {
+                val src = lastConfig?.playerSource ?: "system"
+                if (src == "local") {
+                    sendCommandLocked("LOCAL_SEEK ${"%.4f".format(java.util.Locale.US, clamped)}")
+                } else {
+                    sendCommandLocked("SYS_SEEK ${"%.4f".format(java.util.Locale.US, clamped)}")
+                }
             }
         }
     }
@@ -190,52 +202,58 @@ object AuroraMediaController {
 
     fun seekToMs(positionMs: Long) {
         val rawTarget = positionMs.coerceAtLeast(0L)
-        synchronized(lock) {
-            val src = lastConfig?.playerSource ?: "system"
-            val dur = _state.value.durationMs
-            val targetMs = if (dur > 0L) rawTarget.coerceIn(0L, dur) else rawTarget
-            pendingSeekPositionMs = targetMs
-            pendingSeekDeadlineMs = System.currentTimeMillis() + 1600L
-            _state.update { it.copy(positionMs = targetMs) }
-            if (src == "local") {
-                sendCommandLocked("LOCAL_SEEK_MS $targetMs")
-            } else {
-                sendCommandLocked("SYS_SEEK_MS $targetMs")
+        val dur = _state.value.durationMs
+        val targetMs = if (dur > 0L) rawTarget.coerceIn(0L, dur) else rawTarget
+        pendingSeekPositionMs = targetMs
+        pendingSeekDeadlineMs = System.currentTimeMillis() + 1800L
+        _state.update { it.copy(positionMs = targetMs) }
+        scope.launch {
+            synchronized(lock) {
+                val src = lastConfig?.playerSource ?: "system"
+                if (src == "local") {
+                    sendCommandLocked("LOCAL_SEEK_MS $targetMs")
+                } else {
+                    sendCommandLocked("SYS_SEEK_MS $targetMs")
+                }
             }
         }
     }
 
     fun setVolume(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
-        synchronized(lock) {
-            lastReportedVolume = clamped
-            lastVolumeSetAtMs = System.currentTimeMillis()
-            _state.update { it.copy(volume = clamped) }
-            val src = lastConfig?.playerSource ?: "system"
-            if (src == "local") {
-                localVolume = clamped
-                sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, clamped)}")
-            } else {
-                sendCommandLocked("SYS_VOLUME ${"%.2f".format(java.util.Locale.US, clamped)}")
+        lastReportedVolume = clamped
+        lastVolumeSetAtMs = System.currentTimeMillis()
+        _state.update { it.copy(volume = clamped) }
+        scope.launch {
+            synchronized(lock) {
+                val src = lastConfig?.playerSource ?: "system"
+                if (src == "local") {
+                    localVolume = clamped
+                    sendCommandLocked("VOLUME ${"%.2f".format(java.util.Locale.US, clamped)}")
+                } else {
+                    sendCommandLocked("SYS_VOLUME ${"%.2f".format(java.util.Locale.US, clamped)}")
+                }
             }
         }
     }
 
     fun cycleSleepTimer() {
-        synchronized(lock) {
-            val curSec = currentSleepRemainingSec()
-            val nextMin = when {
-                curSec <= 0 -> 15
-                curSec <= 15 * 60 -> 30
-                curSec <= 30 * 60 -> 60
-                else -> 0
-            }
-            if (nextMin == 0) {
-                cancelSleepTimerLocked()
-            } else {
-                sleepTimerDeadlineMs = System.currentTimeMillis() + nextMin * 60_000L
-                _state.update { it.copy(sleepTimerRemainingSec = nextMin * 60) }
-                ensureSleepTimerJobLocked()
+        scope.launch {
+            synchronized(lock) {
+                val curSec = currentSleepRemainingSec()
+                val nextMin = when {
+                    curSec <= 0 -> 15
+                    curSec <= 15 * 60 -> 30
+                    curSec <= 30 * 60 -> 60
+                    else -> 0
+                }
+                if (nextMin == 0) {
+                    cancelSleepTimerLocked()
+                } else {
+                    sleepTimerDeadlineMs = System.currentTimeMillis() + nextMin * 60_000L
+                    _state.update { it.copy(sleepTimerRemainingSec = nextMin * 60) }
+                    ensureSleepTimerJobLocked()
+                }
             }
         }
     }
@@ -389,9 +407,14 @@ object AuroraMediaController {
             val coverB64 = obj.optString("cover", "")
             val reportedVol = obj.optDouble("vol", -1.0).toFloat()
             val coverKey = "$title|$artist|$src"
+            if (coverKey != lastTrackKey) {
+                lastTrackKey = coverKey
+                pendingSeekPositionMs = -1L
+            }
 
             val bmp: ImageBitmap? = synchronized(lock) {
                 when {
+                    !hasSession -> null
                     coverB64.isNotBlank() -> {
                         val decoded = runCatching {
                             val bytes = Base64.getDecoder().decode(coverB64)
@@ -402,8 +425,7 @@ object AuroraMediaController {
                         }
                         decoded ?: coverCache[coverKey]
                     }
-                    hasSession -> coverCache[coverKey]
-                    else -> null
+                    else -> coverCache[coverKey]
                 }
             }
 

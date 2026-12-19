@@ -27,10 +27,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +60,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,6 +77,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -84,6 +88,7 @@ import com.aurora.proxy.platform.DesktopPlatform
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aurora.proxy.data.SubscriptionEntry
@@ -111,6 +116,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -313,28 +319,33 @@ fun HomeScreen(
 
     fun pingAllServers() {
         val items = snapshotState.profiles
-        if (items.isEmpty() || isPingingAll) return
+        if (items.isEmpty() || isPingingAll || isPickingBest) return
         isPingingAll = true
         for (p in items) {
             pingResults[p.id] = PingUiState.Checking
         }
 
         scope.launch {
-            val semaphore = Semaphore(6)
-            items.map { profile ->
-                async(Dispatchers.IO) {
-                    val res = semaphore.withPermit {
-                        VpnManager.pingServer(profile.host, profile.port, profile.protocol, isRu = strings.isRu)
-                    }
-                    withContext(Dispatchers.Main) {
-                        pingResults[profile.id] = when (res) {
-                            is ServerPingResult.Reachable -> PingUiState.Ok(res.latencyMs, res.isUdpProbe)
-                            is ServerPingResult.Unreachable -> PingUiState.Error(res.reason)
+            try {
+                val semaphore = Semaphore(6)
+                supervisorScope {
+                    items.map { profile ->
+                        async(Dispatchers.IO) {
+                            val res = semaphore.withPermit {
+                                VpnManager.pingServer(profile.host, profile.port, profile.protocol, isRu = strings.isRu)
+                            }
+                            withContext(Dispatchers.Main) {
+                                pingResults[profile.id] = when (res) {
+                                    is ServerPingResult.Reachable -> PingUiState.Ok(res.latencyMs, res.isUdpProbe)
+                                    is ServerPingResult.Unreachable -> PingUiState.Error(res.reason)
+                                }
+                            }
                         }
-                    }
+                    }.awaitAll()
                 }
-            }.awaitAll()
-            isPingingAll = false
+            } finally {
+                isPingingAll = false
+            }
         }
     }
 
@@ -342,28 +353,34 @@ fun HomeScreen(
         val list = if (candidates.isNotEmpty()) candidates else snapshotState.profiles.mapIndexed { i, p -> i to p }
         if (list.isEmpty() || isPickingBest || isPingingAll) return
         isPickingBest = true
+        actionError = null
         for ((_, p) in list) {
             pingResults[p.id] = PingUiState.Checking
         }
 
         scope.launch {
-            val semaphore = Semaphore(6)
-            val measured = list.map { (idx, profile) ->
-                async(Dispatchers.IO) {
-                    val res = semaphore.withPermit {
-                        VpnManager.pingServer(profile.host, profile.port, profile.protocol, isRu = strings.isRu)
-                    }
-                    withContext(Dispatchers.Main) {
-                        pingResults[profile.id] = when (res) {
-                            is ServerPingResult.Reachable -> PingUiState.Ok(res.latencyMs, res.isUdpProbe)
-                            is ServerPingResult.Unreachable -> PingUiState.Error(res.reason)
+            val measured = try {
+                val semaphore = Semaphore(6)
+                supervisorScope {
+                    list.map { (idx, profile) ->
+                        async(Dispatchers.IO) {
+                            val res = semaphore.withPermit {
+                                VpnManager.pingServer(profile.host, profile.port, profile.protocol, isRu = strings.isRu)
+                            }
+                            withContext(Dispatchers.Main) {
+                                pingResults[profile.id] = when (res) {
+                                    is ServerPingResult.Reachable -> PingUiState.Ok(res.latencyMs, res.isUdpProbe)
+                                    is ServerPingResult.Unreachable -> PingUiState.Error(res.reason)
+                                }
+                            }
+                            Triple(idx, profile, res)
                         }
-                    }
-                    Triple(idx, profile, res)
+                    }.awaitAll()
                 }
-            }.awaitAll()
+            } finally {
+                isPickingBest = false
+            }
 
-            isPickingBest = false
             val best = measured
                 .mapNotNull { (idx, profile, res) ->
                     (res as? ServerPingResult.Reachable)?.let { Triple(idx, profile, it.latencyMs) }
@@ -375,20 +392,20 @@ fun HomeScreen(
                 val currentIdx = snapshotState.profiles.indexOfFirst { it.id == bestProfile.id }
                 if (currentIdx !in snapshotState.profiles.indices) return@launch
                 val wasSelected = snapshotState.activeIndex == currentIdx
-                AuroraCore.activate(currentIdx)
-                SubscriptionRepository.saveSelectedServer(
-                    context = context,
-                    source = bestProfile.source,
-                    name = bestProfile.name,
-                    host = bestProfile.host,
-                    port = bestProfile.port
-                )
+                withContext(Dispatchers.IO) {
+                    AuroraCore.activate(currentIdx)
+                    SubscriptionRepository.saveSelectedServer(
+                        context = context,
+                        source = bestProfile.source,
+                        name = bestProfile.name,
+                        host = bestProfile.host,
+                        port = bestProfile.port
+                    )
+                    AuroraCore.saveProfiles()
+                }
                 snapshotState = snapshotState.copy(activeIndex = currentIdx)
                 showServerSheet = false
                 topBannerMessage = strings.bestServerPicked(bestProfile.name, bestMs)
-                launch(Dispatchers.IO) {
-                    AuroraCore.saveProfiles()
-                }
                 if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
                     requestConnect(currentIdx)
                 }
@@ -400,23 +417,28 @@ fun HomeScreen(
 
     fun refreshSubscription() {
         if (isRefreshingSub) return
-        if (savedSubUrls.isEmpty()) {
-            scope.launch {
-                val res = snackbarHostState.showSnackbar(
-                    message = strings.noSubUrlSnack,
-                    actionLabel = strings.add,
-                    duration = SnackbarDuration.Short
-                )
-                if (res == SnackbarResult.ActionPerformed) {
-                    onAddSubscriptionClick()
+        if (savedSubUrls.isEmpty() && savedSubs.isEmpty()) {
+            if (showServerSheet) {
+                actionError = strings.noSubUrlSnack
+            } else {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = strings.noSubUrlSnack,
+                        actionLabel = strings.add,
+                        duration = SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        onAddSubscriptionClick()
+                    }
                 }
             }
             return
         }
 
-        val wasConnected = isVpnConnected
+        val wasConnected = isVpnConnected || isConnectingLocal
         if (wasConnected) {
             VpnManager.disconnect(context)
+            isConnectingLocal = false
             tunnelTestStatus = null
         }
 
@@ -424,10 +446,16 @@ fun HomeScreen(
         actionError = null
 
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                SubscriptionRepository.refreshAllSubscriptions(context)
+            val result = try {
+                if (wasConnected) {
+                    delay(450L)
+                }
+                withContext(Dispatchers.IO) {
+                    SubscriptionRepository.refreshAllSubscriptions(context)
+                }
+            } finally {
+                isRefreshingSub = false
             }
-            isRefreshingSub = false
 
             result.onSuccess { summary ->
                 pingResults.clear()
@@ -455,10 +483,13 @@ fun HomeScreen(
         tunnelTestStatus = strings.tunnelTesting
         tunnelTestIsError = false
         scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                AuroraVpnService.testActiveProxyLatency(isRu = strings.isRu)
+            val res = try {
+                withContext(Dispatchers.IO) {
+                    AuroraVpnService.testActiveProxyLatency(isRu = strings.isRu)
+                }
+            } finally {
+                isTestingTunnel = false
             }
-            isTestingTunnel = false
             res.onSuccess { delayMs ->
                 tunnelTestStatus = strings.tunnelOk(delayMs)
                 tunnelTestIsError = false
@@ -1173,15 +1204,32 @@ fun HomeScreen(
     }
 
     if (showServerSheet) {
+        val serverSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val serverSheetAlpha = (0.76f + 0.22f * visualConfig.glassOpacity).coerceIn(0.78f, 0.98f)
+        val serverListNestedScroll = remember {
+            object : NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource
+                ): Offset = available.copy(x = 0f)
+
+                override suspend fun onPostFling(
+                    consumed: Velocity,
+                    available: Velocity
+                ): Velocity = available.copy(x = 0f)
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { showServerSheet = false },
+            sheetState = serverSheetState,
             containerColor = palette.backgroundBottom.copy(alpha = serverSheetAlpha),
             contentColor = palette.textPrimary
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
                     .padding(horizontal = 16.dp)
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1206,24 +1254,80 @@ fun HomeScreen(
                         }
                         if (snapshotState.profiles.isNotEmpty()) {
                             TextButton(
+                                enabled = !isRefreshingSub,
                                 onClick = {
-                                    if (isVpnConnected) {
+                                    if (isVpnConnected || isConnectingLocal) {
                                         VpnManager.disconnect(context)
+                                        isConnectingLocal = false
                                     }
-                                    for (i in snapshotState.profiles.indices.reversed()) {
-                                        AuroraCore.removeProfile(i)
-                                    }
-                                    AuroraCore.saveProfiles()
-                                    SubscriptionRepository.clearFavoriteSources(context)
+                                    val countToClear = snapshotState.profiles.size
                                     favoriteSources = emptySet()
                                     pingResults.clear()
-                                    reloadSnapshot()
                                     showServerSheet = false
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            for (i in countToClear - 1 downTo 0) {
+                                                AuroraCore.removeProfile(i)
+                                            }
+                                            AuroraCore.saveProfiles()
+                                            SubscriptionRepository.clearSelectedServer(context)
+                                            SubscriptionRepository.clearFavoriteSources(context)
+                                        }
+                                        reloadSnapshot()
+                                    }
                                 }
                             ) {
                                 Text(strings.clear, color = MaterialTheme.colorScheme.error)
                             }
                         }
+                    }
+                }
+
+                val sheetError = actionError
+                if (sheetError != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = sheetError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "✕",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .clickable { actionError = null }
+                            )
+                        }
+                    }
+                } else if (topBannerMessage != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.accent.copy(alpha = 0.20f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = topBannerMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.accentGlow,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
 
@@ -1273,7 +1377,7 @@ fun HomeScreen(
                 ) {
                     OutlinedButton(
                         onClick = { pingAllServers() },
-                        enabled = snapshotState.profiles.isNotEmpty() && !isPingingAll && !isPickingBest,
+                        enabled = snapshotState.profiles.isNotEmpty() && !isPingingAll && !isPickingBest && !isRefreshingSub,
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isPingingAll) {
@@ -1291,13 +1395,21 @@ fun HomeScreen(
                         enabled = !isRefreshingSub,
                         modifier = Modifier.weight(1f)
                     ) {
+                        if (isRefreshingSub) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.accentGlow
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Text(if (isRefreshingSub) strings.refreshing else "↻ ${strings.refresh}")
                     }
                 }
 
                 OutlinedButton(
                     onClick = { pickBestServer(filteredIndexed) },
-                    enabled = snapshotState.profiles.isNotEmpty() && !isPickingBest && !isPingingAll,
+                    enabled = snapshotState.profiles.isNotEmpty() && !isPickingBest && !isPingingAll && !isRefreshingSub,
                     border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = palette.accent.copy(alpha = 0.14f),
@@ -1376,8 +1488,9 @@ fun HomeScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    contentPadding = PaddingValues(bottom = 18.dp),
+                        .weight(1f)
+                        .nestedScroll(serverListNestedScroll),
+                    contentPadding = PaddingValues(bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(
@@ -1395,23 +1508,26 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             rainbowHighlight = isSelected,
+                            animatedSheen = false,
                             onClick = {
                                 val wasSelected = isSelected
-                                AuroraCore.activate(originalIndex)
-                                SubscriptionRepository.saveSelectedServer(
-                                    context = context,
-                                    source = profile.source,
-                                    name = profile.name,
-                                    host = profile.host,
-                                    port = profile.port
-                                )
                                 snapshotState = snapshotState.copy(activeIndex = originalIndex)
                                 showServerSheet = false
-                                scope.launch(Dispatchers.IO) {
-                                    AuroraCore.saveProfiles()
-                                }
-                                if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
-                                    requestConnect(originalIndex)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        AuroraCore.activate(originalIndex)
+                                        SubscriptionRepository.saveSelectedServer(
+                                            context = context,
+                                            source = profile.source,
+                                            name = profile.name,
+                                            host = profile.host,
+                                            port = profile.port
+                                        )
+                                        AuroraCore.saveProfiles()
+                                    }
+                                    if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
+                                        requestConnect(originalIndex)
+                                    }
                                 }
                             }
                         ) {
@@ -1477,17 +1593,23 @@ fun HomeScreen(
                                 )
 
                                 TextButton(
+                                    enabled = !isRefreshingSub,
                                     onClick = {
-                                        if (isVpnConnected && isSelected) {
+                                        if ((isVpnConnected || isConnectingLocal) && isSelected) {
                                             VpnManager.disconnect(context)
+                                            isConnectingLocal = false
                                         }
-                                        if (isSelected) {
-                                            SubscriptionRepository.clearSelectedServer(context)
-                                        }
-                                        AuroraCore.removeProfile(originalIndex)
-                                        AuroraCore.saveProfiles()
                                         pingResults.remove(profile.id)
-                                        reloadSnapshot()
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                if (isSelected) {
+                                                    SubscriptionRepository.clearSelectedServer(context)
+                                                }
+                                                AuroraCore.removeProfile(originalIndex)
+                                                AuroraCore.saveProfiles()
+                                            }
+                                            reloadSnapshot()
+                                        }
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                                 ) {

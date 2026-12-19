@@ -124,7 +124,7 @@ fun MiniPlayerCard(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(state.hasSession, state.title, state.artist) {
+    LaunchedEffect(state.hasSession, state.title, state.artist, state.durationMs <= 0L) {
         isScrubbing = false
     }
 
@@ -330,6 +330,9 @@ fun MiniPlayerCard(
                                             isScrubbing = false
                                             onSeek(frac)
                                         },
+                                        onScrubCancel = {
+                                            isScrubbing = false
+                                        },
                                         onTapSeek = { frac ->
                                             onSeek(frac)
                                         },
@@ -416,7 +419,8 @@ fun MiniPlayerCard(
                                                 cardSwipeX = 0f
                                             },
                                             onDragCancel = { cardSwipeX = 0f },
-                                            onHorizontalDrag = { _, dragAmount ->
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                change.consume()
                                                 cardSwipeX = (cardSwipeX + dragAmount * 0.65f)
                                                     .coerceIn(-cardSwipeThresholdPx * 1.4f, cardSwipeThresholdPx * 1.4f)
                                             }
@@ -513,7 +517,7 @@ fun MiniPlayerCard(
                                     }
                                 }
 
-                                if (!state.needsPermission) {
+                                if (state.hasSession && !state.needsPermission) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -572,6 +576,9 @@ fun MiniPlayerCard(
                                     onScrubEnd = { frac ->
                                         isScrubbing = false
                                         onSeek(frac)
+                                    },
+                                    onScrubCancel = {
+                                        isScrubbing = false
                                     },
                                     onTapSeek = { frac ->
                                         onSeek(frac)
@@ -717,8 +724,11 @@ fun ExpandedPlayerOverlay(
     var isScrubbingVol by remember { mutableStateOf(false) }
     var volScrubFraction by remember { mutableFloatStateOf(state.volume) }
 
-    LaunchedEffect(visible, state.hasSession, state.title, state.artist) {
+    LaunchedEffect(visible, state.hasSession, state.title, state.artist, state.durationMs <= 0L) {
         isScrubbing = false
+        if (!visible) {
+            isScrubbingVol = false
+        }
     }
 
     val displayedVolume = if (isScrubbingVol) volScrubFraction else state.volume
@@ -800,7 +810,8 @@ fun ExpandedPlayerOverlay(
                                 }
                             },
                             onDragCancel = { dragOffsetPx = 0f },
-                            onVerticalDrag = { _, dragAmount ->
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
                                 dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
                             }
                         )
@@ -837,26 +848,10 @@ fun ExpandedPlayerOverlay(
                             .padding(top = 10.dp, bottom = 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Drag handle
+                        // Drag handle (vertical drag handled by parent card gesture)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .pointerInput(Unit) {
-                                    detectVerticalDragGestures(
-                                        onDragEnd = {
-                                            if (dragOffsetPx > dismissThresholdPx * 0.7f) {
-                                                dragOffsetPx = 0f
-                                                currentOnDismiss()
-                                            } else {
-                                                dragOffsetPx = 0f
-                                            }
-                                        },
-                                        onDragCancel = { dragOffsetPx = 0f },
-                                        onVerticalDrag = { _, dragAmount ->
-                                            dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
-                                        }
-                                    )
-                                }
                                 .padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1021,7 +1016,8 @@ fun ExpandedPlayerOverlay(
                                                         coverSwipePx = 0f
                                                     },
                                                     onDragCancel = { coverSwipePx = 0f },
-                                                    onHorizontalDrag = { _, dragAmount ->
+                                                    onHorizontalDrag = { change, dragAmount ->
+                                                        change.consume()
                                                         coverSwipePx = (coverSwipePx + dragAmount * 0.72f)
                                                             .coerceIn(-coverSwipeThresholdPx * 1.6f, coverSwipeThresholdPx * 1.6f)
                                                     }
@@ -1190,6 +1186,9 @@ fun ExpandedPlayerOverlay(
                                     isScrubbing = false
                                     onSeek(frac)
                                 },
+                                onScrubCancel = {
+                                    isScrubbing = false
+                                },
                                 onTapSeek = { frac ->
                                     onSeek(frac)
                                 },
@@ -1340,6 +1339,9 @@ fun ExpandedPlayerOverlay(
                                 onScrubEnd = { frac ->
                                     isScrubbingVol = false
                                     onVolumeChange(frac)
+                                },
+                                onScrubCancel = {
+                                    isScrubbingVol = false
                                 },
                                 onTapSeek = { frac ->
                                     volScrubFraction = frac
@@ -1577,7 +1579,8 @@ private fun PlayerSeekBar(
     onScrubEnd: (Float) -> Unit,
     onTapSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    alwaysShowThumb: Boolean = false
+    alwaysShowThumb: Boolean = false,
+    onScrubCancel: () -> Unit = {}
 ) {
     val palette = LocalAuroraPalette.current
     var barWidthPx by remember { mutableFloatStateOf(1f) }
@@ -1586,6 +1589,7 @@ private fun PlayerSeekBar(
     val latestOnStart by rememberUpdatedState(onScrubStart)
     val latestOnChange by rememberUpdatedState(onScrubChange)
     val latestOnEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnCancel by rememberUpdatedState(onScrubCancel)
 
     Box(
         modifier = modifier
@@ -1616,7 +1620,7 @@ private fun PlayerSeekBar(
                         latestOnEnd(currentDragFrac)
                     },
                     onDragCancel = {
-                        latestOnEnd(currentDragFrac)
+                        latestOnCancel()
                     }
                 )
             },

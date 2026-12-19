@@ -178,6 +178,7 @@ object AuroraMediaController {
                         if (playing) ctrl.transportControls.pause()
                         else ctrl.transportControls.play()
                     }
+                    _state.update { it.copy(isPlaying = !playing) }
                     scheduleQuickRefreshLocked()
                 }
             }
@@ -261,7 +262,7 @@ object AuroraMediaController {
                     if (dur > 0L) {
                         val target = (dur * clamped).toLong().coerceIn(0L, dur)
                         pendingSeekPositionMs = target
-                        pendingSeekDeadlineMs = SystemClock.elapsedRealtime() + 900L
+                        pendingSeekDeadlineMs = SystemClock.elapsedRealtime() + 1800L
                         pendingSeekLastUpdateTime = ctrl.playbackState?.lastPositionUpdateTime ?: -1L
                         runCatching { ctrl.transportControls.seekTo(target) }
                         _state.update { it.copy(positionMs = target) }
@@ -296,7 +297,7 @@ object AuroraMediaController {
                         .coerceAtLeast(0L)
                     val clamped = if (dur > 0L) targetMs.coerceIn(0L, dur) else targetMs
                     pendingSeekPositionMs = clamped
-                    pendingSeekDeadlineMs = SystemClock.elapsedRealtime() + 1500L
+                    pendingSeekDeadlineMs = SystemClock.elapsedRealtime() + 1800L
                     pendingSeekLastUpdateTime = ctrl.playbackState?.lastPositionUpdateTime ?: -1L
                     runCatching { ctrl.transportControls.seekTo(clamped) }
                     _state.update { it.copy(positionMs = clamped) }
@@ -450,6 +451,18 @@ object AuroraMediaController {
                     }
                 }
             }
+            mp.setOnErrorListener { _, _, _ ->
+                scope.launch {
+                    synchronized(lock) {
+                        releaseLocalLocked()
+                        val currentCfg = lastConfig ?: return@launch
+                        if (currentCfg.playerSource == "local") {
+                            updateLocalStateLocked(currentCfg)
+                        }
+                    }
+                }
+                true
+            }
             mp.prepare()
             true
         }.getOrDefault(false)
@@ -499,7 +512,14 @@ object AuroraMediaController {
 
     private fun scheduleQuickRefreshLocked() {
         scope.launch {
-            delay(160L)
+            delay(180L)
+            synchronized(lock) {
+                val cfg = lastConfig ?: return@launch
+                if (isInForeground && cfg.playerEnabled && cfg.playerSource != "local") {
+                    updateSystemStateLocked(cfg)
+                }
+            }
+            delay(320L)
             synchronized(lock) {
                 val cfg = lastConfig ?: return@launch
                 if (isInForeground && cfg.playerEnabled && cfg.playerSource != "local") {
@@ -618,6 +638,14 @@ object AuroraMediaController {
         val playing = pb?.state == PlaybackState.STATE_PLAYING
         val now = SystemClock.elapsedRealtime()
 
+        val src = friendlyPackageName(ctrl.packageName)
+        val hasMeta = title.isNotBlank() || artist.isNotBlank()
+        val coverKey = "$title|$artist|$src"
+        if (coverKey != activeCoverKey) {
+            clearPendingSeekLocked()
+            activeCoverKey = coverKey
+        }
+
         // If a seek was just dispatched, hold optimistic position briefly until remote PlaybackState catches up
         if (pendingSeekPositionMs >= 0L) {
             val pbUpdateTime = pb?.lastPositionUpdateTime ?: -1L
@@ -644,10 +672,7 @@ object AuroraMediaController {
             if (dur > 0L) livePos.coerceIn(0L, dur) else livePos
         }
 
-        val src = friendlyPackageName(ctrl.packageName)
-        val coverKey = "$title|$artist|$src"
-        activeCoverKey = coverKey
-        val bmp = resolveSystemCoverLocked(ctx, ctrl, meta, coverKey)
+        val bmp = if (hasMeta) resolveSystemCoverLocked(ctx, ctrl, meta, coverKey) else null
 
         _state.update {
             MediaPlayerState(
@@ -659,12 +684,28 @@ object AuroraMediaController {
                 durationMs = dur,
                 sourceLabel = src,
                 coverBitmap = bmp,
-                hasSession = title.isNotBlank() || artist.isNotBlank(),
+                hasSession = hasMeta,
                 needsPermission = false,
                 volume = sysVol,
                 sleepTimerRemainingSec = sleepSec
             )
         }
+    }
+
+    private fun safeCopyCoverBitmap(src: Bitmap): ImageBitmap? {
+        if (src.isRecycled || src.width <= 0 || src.height <= 0) return null
+        return runCatching {
+            val maxDim = 384
+            val scaled = if (src.width > maxDim || src.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(src.width, src.height).toFloat()
+                val nw = (src.width * scale).roundToInt().coerceAtLeast(1)
+                val nh = (src.height * scale).roundToInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(src, nw, nh, true)
+            } else {
+                src.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            scaled?.asImageBitmap()
+        }.getOrNull()
     }
 
     private fun resolveSystemCoverLocked(
@@ -675,14 +716,16 @@ object AuroraMediaController {
     ): ImageBitmap? {
         coverCache[coverKey]?.let { return it }
 
-        // 1. Inline bitmap from MediaMetadata
+        // 1. Inline bitmap from MediaMetadata (copied to prevent framework recycling crashes)
         val inlineBmp = meta?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: meta?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         if (inlineBmp != null && !inlineBmp.isRecycled) {
-            val img = inlineBmp.asImageBitmap()
-            coverCache[coverKey] = img
-            return img
+            val img = safeCopyCoverBitmap(inlineBmp)
+            if (img != null) {
+                coverCache[coverKey] = img
+                return img
+            }
         }
 
         // 2. Art URI from MediaMetadata (content://, file://, http://, https://)
@@ -696,12 +739,15 @@ object AuroraMediaController {
                 pendingAsyncCoverKey = requestKey
                 scope.launch(Dispatchers.IO) {
                     val decoded = loadArtFromUri(ctx, artUri)?.asImageBitmap()
-                    if (decoded != null) {
-                        synchronized(lock) {
+                    synchronized(lock) {
+                        if (decoded != null) {
                             coverCache[coverKey] = decoded
                             if (activeCoverKey == coverKey) {
                                 _state.update { it.copy(coverBitmap = decoded) }
                             }
+                        } else if (pendingAsyncCoverKey == requestKey) {
+                            // Clear failed key so a later poll can retry after network/VPN settles
+                            pendingAsyncCoverKey = ""
                         }
                     }
                 }
@@ -711,9 +757,11 @@ object AuroraMediaController {
         // 3. Fallback: active notification large icon for the same player package
         val notifBmp = AuroraMediaListenerService.findNotificationCover(ctx, ctrl.packageName)
         if (notifBmp != null && !notifBmp.isRecycled) {
-            val img = notifBmp.asImageBitmap()
-            coverCache[coverKey] = img
-            return img
+            val img = safeCopyCoverBitmap(notifBmp)
+            if (img != null) {
+                coverCache[coverKey] = img
+                return img
+            }
         }
 
         return null

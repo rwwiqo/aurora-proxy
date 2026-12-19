@@ -164,6 +164,9 @@ class MainActivity : ComponentActivity() {
                                         refreshTrigger++
                                         pendingConnect = connectNow
                                         showSubscriptionScreen = false
+                                    },
+                                    onChanged = {
+                                        refreshTrigger++
                                     }
                                 )
                             } else {

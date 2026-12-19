@@ -399,6 +399,9 @@ fun main(args: Array<String>) {
                                     refreshTrigger++
                                     pendingConnect = connectNow
                                     showSubscriptionScreen = false
+                                },
+                                onChanged = {
+                                    refreshTrigger++
                                 }
                             )
                         } else {
