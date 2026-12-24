@@ -1,7 +1,8 @@
 package com.aurora.proxy.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -86,7 +87,9 @@ private class AmbientParticle(
     val phase: Float,
     val alpha: Float,
     var angle: Float,
-    val spinSpeed: Float
+    val spinSpeed: Float,
+    val depth: Float,
+    val tintVariant: Int
 )
 
 private class BreezeLine(
@@ -164,17 +167,20 @@ fun AuroraAmbientBackground(
     val count = if (config.ambientEnabled) config.ambientDensity.coerceIn(12, 130) else 0
     val particles = remember(count) {
         val rng = Random(7)
-        List(count) {
+        List(count) { idx ->
+            val depth = 0.48f + rng.nextFloat() * 0.87f
             AmbientParticle(
                 x = rng.nextFloat(),
                 y = rng.nextFloat(),
-                radius = 1.1f + rng.nextFloat() * 3.0f,
-                speedY = 0.012f + rng.nextFloat() * 0.05f,
-                driftAmp = 0.008f + rng.nextFloat() * 0.032f,
+                radius = (1.0f + rng.nextFloat() * 2.8f) * (0.72f + 0.36f * depth),
+                speedY = (0.011f + rng.nextFloat() * 0.044f) * (0.65f + 0.48f * depth),
+                driftAmp = (0.008f + rng.nextFloat() * 0.030f) * (0.70f + 0.35f * depth),
                 phase = rng.nextFloat() * (2f * PI).toFloat(),
-                alpha = 0.16f + rng.nextFloat() * 0.5f,
+                alpha = (0.16f + rng.nextFloat() * 0.48f) * (0.68f + 0.36f * depth),
                 angle = rng.nextFloat() * 360f,
-                spinSpeed = (rng.nextFloat() - 0.5f) * 40f
+                spinSpeed = (rng.nextFloat() - 0.5f) * 44f,
+                depth = depth,
+                tintVariant = idx % 3
             )
         }
     }
@@ -182,6 +188,31 @@ fun AuroraAmbientBackground(
     val diamond = remember { buildDiamondPath() }
     val star4 = remember { buildStar4Path() }
     val currentParticleType by rememberUpdatedState(config.particleType)
+
+    // Expanding aurora pulse on connect + inward-contracting cool-down wave on disconnect
+    val connectWave = remember { Animatable(0f) }
+    val disconnectWave = remember { Animatable(0f) }
+    val prevConnectedRef = remember { booleanArrayOf(isConnected) }
+    LaunchedEffect(isConnected) {
+        if (isConnected && !prevConnectedRef[0]) {
+            disconnectWave.snapTo(0f)
+            connectWave.snapTo(0f)
+            connectWave.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(1150, easing = CubicBezierEasing(0.16f, 0.90f, 0.28f, 1f))
+            )
+            connectWave.snapTo(0f)
+        } else if (!isConnected && prevConnectedRef[0]) {
+            connectWave.snapTo(0f)
+            disconnectWave.snapTo(0f)
+            disconnectWave.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(920, easing = CubicBezierEasing(0.20f, 0.86f, 0.30f, 1f))
+            )
+            disconnectWave.snapTo(0f)
+        }
+        prevConnectedRef[0] = isConnected
+    }
 
     val breeze = remember {
         val rng = Random(31)
@@ -221,19 +252,22 @@ fun AuroraAmbientBackground(
                     tickTimeState.floatValue += dt
                     when (currentParticleType) {
                         "fireflies" -> {
-                            for (p in particles) {
+                            for (i in particles.indices) {
+                                val p = particles[i]
                                 p.y -= p.speedY * 0.42f * dt
                                 if (p.y < -0.07f) p.y = 1.07f
                             }
                         }
                         "stars" -> {
-                            for (p in particles) {
+                            for (i in particles.indices) {
+                                val p = particles[i]
                                 p.y += p.speedY * 0.08f * dt
                                 if (p.y > 1.07f) p.y = -0.07f
                             }
                         }
                         else -> {
-                            for (p in particles) {
+                            for (i in particles.indices) {
+                                val p = particles[i]
                                 p.y += p.speedY * dt
                                 p.angle = (p.angle + p.spinSpeed * dt) % 360f
                                 if (p.y > 1.07f) p.y = -0.07f
@@ -262,146 +296,59 @@ fun AuroraAmbientBackground(
         modifier = modifier
             .fillMaxSize()
             .background(bgBrush)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val t = tickTimeState.floatValue
-            val glowStrength = glowStrengthState.value
-            val connectedness = connectednessState.value
-            val drift = if (config.ambientEnabled) animatedDriftState.value else 0f
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val ribbonStroke1 = Stroke(width = 108.dp.toPx(), cap = StrokeCap.Round)
+                val ribbonStroke2 = Stroke(width = 132.dp.toPx(), cap = StrokeCap.Round)
+                val ribbonStroke3 = Stroke(width = 70.dp.toPx(), cap = StrokeCap.Round)
+                val streakH = 1.1.dp.toPx()
+                val streakR = CornerRadius(1.dp.toPx())
+                val iceFlashStroke = 0.85.dp.toPx()
+                val snowSpokeStroke = 0.75.dp.toPx()
+                val snowBranchStroke = 0.65.dp.toPx()
+                val starArmStroke = 0.9.dp.toPx()
+                val meteorStroke = 1.6.dp.toPx()
+                val meteorDotR = 1.7.dp.toPx()
+                val connectOuterStrokeBase = 18.dp.toPx()
+                val connectInnerStrokeBase = 8.dp.toPx()
+                val disconnectOuterStrokeBase = 14.dp.toPx()
+                val disconnectInnerStrokeBase = 6.dp.toPx()
 
-            val ribbonAlpha = (0.16f + 0.12f * connectedness) * (if (config.liquidGlass) 1f else 0.72f)
-            fun buildRibbon(path: Path, baseY: Float, amp: Float, phase: Float, freq: Float) {
-                path.rewind()
-                var x = -w * 0.18f
-                val endX = w * 1.18f
-                val step = (endX - x) / 34f
-                var i = 0
-                path.moveTo(x, baseY + sin(phase + i * freq) * amp)
-                while (x < endX) {
-                    x += step
-                    i++
-                    val y = baseY +
-                        sin(phase + i * freq) * amp +
-                        cos(phase * 0.62f + i * 0.51f) * amp * 0.42f
-                    path.lineTo(x, y)
-                }
-            }
-
-            buildRibbon(ribbon1, h * 0.10f, h * 0.030f, drift, 1.02f)
-            buildRibbon(ribbon2, h * 0.185f, h * 0.042f, drift * 1.18f + 1.7f, 0.72f)
-            buildRibbon(ribbon3, h * 0.06f, h * 0.024f, -drift * 0.82f + 3.4f, 1.34f)
-
-            drawPath(
-                path = ribbon1,
-                brush = Brush.verticalGradient(
-                    0f to palette.auroraA.copy(alpha = ribbonAlpha),
-                    0.5f to palette.auroraB.copy(alpha = ribbonAlpha * 0.42f),
+                // Static size/palette-dependent brushes cached once per resize/palette change
+                val vignetteBrush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Transparent,
+                        0.60f to Color.Transparent,
+                        1f to palette.backgroundBottom.copy(alpha = 0.52f)
+                    ),
+                    center = Offset(w * 0.5f, h * 0.46f),
+                    radius = (w * 0.95f).coerceAtLeast(1f)
+                )
+                val bottomFadeBrush = Brush.verticalGradient(
+                    0.74f to Color.Transparent,
+                    1f to palette.backgroundBottom.copy(alpha = 0.68f)
+                )
+                val topSheenBrush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.05f),
+                    0.14f to Color.Transparent
+                )
+                val unitCurtainA = Brush.verticalGradient(
+                    0f to palette.auroraA,
+                    0.48f to palette.accentGlow.copy(alpha = 0.48f),
                     1f to Color.Transparent,
                     startY = 0f,
-                    endY = h * 0.42f
-                ),
-                style = Stroke(width = 108.dp.toPx(), cap = StrokeCap.Round),
-                blendMode = BlendMode.Screen
-            )
-            drawPath(
-                path = ribbon2,
-                brush = Brush.verticalGradient(
-                    0f to palette.auroraB.copy(alpha = ribbonAlpha * 0.82f),
-                    0.55f to palette.accent.copy(alpha = ribbonAlpha * 0.30f),
-                    1f to Color.Transparent,
-                    startY = h * 0.05f,
-                    endY = h * 0.55f
-                ),
-                style = Stroke(width = 132.dp.toPx(), cap = StrokeCap.Round),
-                blendMode = BlendMode.Screen
-            )
-            drawPath(
-                path = ribbon3,
-                brush = Brush.verticalGradient(
-                    0f to palette.accentGlow.copy(alpha = ribbonAlpha * 0.62f),
+                    endY = 1f
+                )
+                val unitCurtainB = Brush.verticalGradient(
+                    0f to palette.auroraB,
+                    0.48f to palette.accentGlow.copy(alpha = 0.45f),
                     1f to Color.Transparent,
                     startY = 0f,
-                    endY = h * 0.32f
-                ),
-                style = Stroke(width = 70.dp.toPx(), cap = StrokeCap.Round),
-                blendMode = BlendMode.Screen
-            )
+                    endY = 1f
+                )
 
-            if (config.ambientEnabled) {
-                for (line in breeze) {
-                    val bx = (((line.x + t * line.speed) % 1.34f) - 0.17f) * w
-                    val by = line.y * h + sin(t * 0.55f + line.y * 7.3f) * h * 0.014f
-                    val len = line.length * w
-                    val streaked = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = line.alpha * (0.75f + 0.25f * connectedness)),
-                            Color.Transparent
-                        ),
-                        startX = bx,
-                        endX = bx + len
-                    )
-                    drawRoundRect(
-                        brush = streaked,
-                        topLeft = Offset(bx, by),
-                        size = Size(len, 1.1.dp.toPx()),
-                        cornerRadius = CornerRadius(1.dp.toPx())
-                    )
-                }
-
-                for (orb in bokeh) {
-                    val ox = orb.x * w + sin(t * 0.21f * orb.speed + orb.phase) * w * 0.045f
-                    val oy = orb.y * h + cos(t * 0.17f * orb.speed + orb.phase) * h * 0.034f
-                    val r = orb.radius * w * (0.9f + 0.1f * sin(t * 0.6f + orb.phase))
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.auroraB.copy(alpha = orb.alpha * (0.7f + 0.3f * connectedness)),
-                                Color.Transparent
-                            ),
-                            center = Offset(ox, oy),
-                            radius = r
-                        ),
-                        radius = r,
-                        center = Offset(ox, oy)
-                    )
-                }
-            }
-
-            val centerX = w * 0.5f + cos(drift * 0.9f) * w * 0.035f
-            val centerY = h * 0.36f + sin(drift * 0.7f) * h * 0.02f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.accent.copy(alpha = glowStrength),
-                        palette.accentDeep.copy(alpha = glowStrength * 0.30f),
-                        Color.Transparent
-                    ),
-                    center = Offset(centerX, centerY),
-                    radius = w * 0.82f
-                ),
-                center = Offset(centerX, centerY),
-                radius = w * 0.82f
-            )
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        palette.auroraB.copy(alpha = glowStrength * 0.32f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 1.02f, h * 0.86f),
-                    radius = w * 0.72f
-                ),
-                center = Offset(w * 1.02f, h * 0.86f),
-                radius = w * 0.72f
-            )
-
-            if (particles.isNotEmpty()) {
-                val particleType = config.particleType
-                val particleColor = when (particleType) {
+                val particleColor = when (config.particleType) {
                     "sakura" -> Color(0xFFFFB3D4)
                     "snow" -> Color(0xFFF2FDFF)
                     "ice_dust" -> Color(0xFFDDF8FF)
@@ -411,257 +358,468 @@ fun AuroraAmbientBackground(
                 }
                 val fireflyHaloColor = Color(0xFFFFB732)
                 val fireflyCoreColor = Color(0xFFFFF7D6)
-                for (p in particles) {
-                    val driftX = when (particleType) {
-                        "fireflies" -> (sin(t * 0.55f + p.phase) + 0.45f * cos(t * 0.31f + p.phase * 1.9f)) * p.driftAmp * 1.35f
-                        "stars" -> sin(t * 0.16f + p.phase) * p.driftAmp * 0.18f
-                        else -> sin(t * 0.8f + p.phase) * p.driftAmp
+                val sakuraHighlight = Color(0xFFFFE5F2)
+                val starBlue = Color(0xFFD9F0FF)
+                val starRose = Color(0xFFFFDFEC)
+
+                onDrawBehind {
+                    val t = tickTimeState.floatValue
+                    val glowStrength = glowStrengthState.value
+                    val connectedness = connectednessState.value
+                    val drift = if (config.ambientEnabled) animatedDriftState.value else 0f
+
+                    val ribbonAlpha = (0.16f + 0.12f * connectedness) * (if (config.liquidGlass) 1f else 0.72f)
+                    fun buildRibbon(path: Path, baseY: Float, amp: Float, phase: Float, freq: Float) {
+                        path.rewind()
+                        var x = -w * 0.18f
+                        val endX = w * 1.18f
+                        val step = (endX - x) / 20f
+                        var i = 0
+                        path.moveTo(x, baseY + sin(phase) * amp)
+                        while (x < endX) {
+                            x += step
+                            i++
+                            val y = baseY +
+                                sin(phase + i * freq) * amp +
+                                cos(phase * 0.62f + i * 0.51f) * amp * 0.42f
+                            path.lineTo(x, y)
+                        }
                     }
-                    val px = ((p.x + driftX) * w)
-                    val py = p.y * h
-                    val twinkle = 0.55f + 0.45f * sin(t * 1.3f + p.phase * 2.1f)
-                    val r = p.radius * density * 0.5f
-                    when (particleType) {
-                        "sakura" -> withTransform({
-                            translate(px, py)
-                            rotate(p.angle, pivot = Offset.Zero)
-                            scale(r * 1.45f, r * 1.45f, pivot = Offset.Zero)
+
+                    buildRibbon(ribbon1, h * 0.10f, h * 0.030f, drift, 1.02f)
+                    buildRibbon(ribbon2, h * 0.185f, h * 0.042f, drift * 1.18f + 1.7f, 0.72f)
+                    buildRibbon(ribbon3, h * 0.06f, h * 0.024f, -drift * 0.82f + 3.4f, 1.34f)
+
+                    drawPath(
+                        path = ribbon1,
+                        brush = Brush.verticalGradient(
+                            0f to palette.auroraA.copy(alpha = ribbonAlpha),
+                            0.5f to palette.auroraB.copy(alpha = ribbonAlpha * 0.42f),
+                            1f to Color.Transparent,
+                            startY = 0f,
+                            endY = h * 0.42f
+                        ),
+                        style = ribbonStroke1,
+                        blendMode = BlendMode.Screen
+                    )
+                    drawPath(
+                        path = ribbon2,
+                        brush = Brush.verticalGradient(
+                            0f to palette.auroraB.copy(alpha = ribbonAlpha * 0.82f),
+                            0.55f to palette.accent.copy(alpha = ribbonAlpha * 0.30f),
+                            1f to Color.Transparent,
+                            startY = h * 0.05f,
+                            endY = h * 0.55f
+                        ),
+                        style = ribbonStroke2,
+                        blendMode = BlendMode.Screen
+                    )
+                    drawPath(
+                        path = ribbon3,
+                        brush = Brush.verticalGradient(
+                            0f to palette.accentGlow.copy(alpha = ribbonAlpha * 0.62f),
+                            1f to Color.Transparent,
+                            startY = 0f,
+                            endY = h * 0.32f
+                        ),
+                        style = ribbonStroke3,
+                        blendMode = BlendMode.Screen
+                    )
+
+                    // Zero-allocation volumetric aurora light curtains using cached unit vertical gradients
+                    val curtainAlpha = (0.048f + 0.055f * connectedness) * (if (config.liquidGlass) 1f else 0.7f)
+                    for (cIdx in 0 until 4) {
+                        val normX = 0.16f + cIdx * 0.23f + sin(drift * 0.7f + cIdx * 1.45f) * 0.045f
+                        val beamW = w * (0.10f + 0.03f * sin(drift * 0.9f + cIdx * 2.1f))
+                        val beamH = h * (0.28f + 0.10f * cos(drift * 0.6f + cIdx * 1.7f) + 0.06f * connectedness)
+                        val beamX = normX * w - beamW * 0.5f
+                        withTransform({
+                            translate(beamX, 0f)
+                            scale(beamW, beamH, pivot = Offset.Zero)
                         }) {
-                            drawPath(petal, color = particleColor.copy(alpha = p.alpha * twinkle * 0.92f))
-                        }
-
-                        "ice_dust" -> withTransform({
-                            translate(px, py)
-                            rotate(p.angle, pivot = Offset.Zero)
-                            scale(r * 1.25f, r * 1.25f, pivot = Offset.Zero)
-                        }) {
-                            drawPath(diamond, color = particleColor.copy(alpha = p.alpha * twinkle * 0.78f))
-                        }
-
-                        "snow" -> {
-
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        particleColor.copy(alpha = p.alpha * twinkle * 0.55f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(px, py),
-                                    radius = r * 3.4f
-                                ),
-                                radius = r * 3.4f,
-                                center = Offset(px, py)
+                            drawRect(
+                                brush = if (cIdx % 2 == 0) unitCurtainA else unitCurtainB,
+                                topLeft = Offset.Zero,
+                                size = Size(1f, 1f),
+                                alpha = curtainAlpha,
+                                blendMode = BlendMode.Screen
                             )
-                            drawCircle(
-                                color = particleColor.copy(alpha = p.alpha * twinkle),
-                                radius = r * 0.85f,
-                                center = Offset(px, py)
+                        }
+                    }
+
+                    if (config.ambientEnabled) {
+                        for (i in breeze.indices) {
+                            val line = breeze[i]
+                            val bx = (((line.x + t * line.speed) % 1.34f) - 0.17f) * w
+                            val by = line.y * h + sin(t * 0.55f + line.y * 7.3f) * h * 0.014f
+                            val len = line.length * w
+                            val ba = line.alpha * (0.75f + 0.30f * connectedness)
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = ba * 0.32f),
+                                topLeft = Offset(bx, by),
+                                size = Size(len, streakH),
+                                cornerRadius = streakR
                             )
-                            if (p.radius > 1.9f) {
-                                val arm = r * (2.3f + 0.35f * twinkle)
-                                val rotRad = p.angle * 0.017453292f
-                                val spokeColor = particleColor.copy(alpha = p.alpha * twinkle * 0.72f)
-                                val branchColor = particleColor.copy(alpha = p.alpha * twinkle * 0.6f)
-                                val spokeWidth = 0.75.dp.toPx()
-                                val branchWidth = 0.65.dp.toPx()
-                                val branch = arm * 0.30f
-                                for (spoke in 0 until 6) {
-                                    val a = rotRad + spoke * 1.0471976f
-                                    val dx = cos(a)
-                                    val dy = sin(a)
-                                    val tip = Offset(px + dx * arm, py + dy * arm)
-                                    drawLine(
-                                        color = spokeColor,
-                                        start = Offset(px, py),
-                                        end = tip,
-                                        strokeWidth = spokeWidth,
-                                        cap = StrokeCap.Round
-                                    )
-                                    val bx = px + dx * arm * 0.62f
-                                    val by = py + dy * arm * 0.62f
-                                    val branchBase = Offset(bx, by)
-                                    val ba1 = a + 0.65f
-                                    drawLine(
-                                        color = branchColor,
-                                        start = branchBase,
-                                        end = Offset(bx + cos(ba1) * branch, by + sin(ba1) * branch),
-                                        strokeWidth = branchWidth,
-                                        cap = StrokeCap.Round
-                                    )
-                                    val ba2 = a - 0.65f
-                                    drawLine(
-                                        color = branchColor,
-                                        start = branchBase,
-                                        end = Offset(bx + cos(ba2) * branch, by + sin(ba2) * branch),
-                                        strokeWidth = branchWidth,
-                                        cap = StrokeCap.Round
-                                    )
-                                }
-                            }
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = ba * 0.72f),
+                                topLeft = Offset(bx + len * 0.22f, by),
+                                size = Size(len * 0.56f, streakH),
+                                cornerRadius = streakR
+                            )
                         }
 
-                        "aurora" -> drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    particleColor.copy(alpha = p.alpha * twinkle * 0.8f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(px, py),
-                                radius = r * 3.2f
+                        for (i in bokeh.indices) {
+                            val orb = bokeh[i]
+                            val ox = orb.x * w + sin(t * 0.21f * orb.speed + orb.phase) * w * 0.045f
+                            val oy = orb.y * h + cos(t * 0.17f * orb.speed + orb.phase) * h * 0.034f
+                            val r = orb.radius * w * (0.9f + 0.1f * sin(t * 0.6f + orb.phase))
+                            val oa = orb.alpha * (0.7f + 0.32f * connectedness)
+                            val orbCenter = Offset(ox, oy)
+                            val tint = if (i % 2 == 0) palette.auroraB else palette.accentGlow
+                            drawCircle(color = tint.copy(alpha = oa * 0.34f), radius = r, center = orbCenter)
+                            drawCircle(color = tint.copy(alpha = oa * 0.42f), radius = r * 0.62f, center = orbCenter)
+                            drawCircle(color = tint.copy(alpha = oa * 0.30f), radius = r * 0.30f, center = orbCenter)
+                        }
+                    }
+
+                    val centerX = w * 0.5f + cos(drift * 0.9f) * w * 0.035f
+                    val centerY = h * 0.36f + sin(drift * 0.7f) * h * 0.02f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                palette.accent.copy(alpha = glowStrength),
+                                palette.accentDeep.copy(alpha = glowStrength * 0.36f),
+                                Color.Transparent
                             ),
-                            center = Offset(px, py),
-                            radius = r * 3.2f
+                            center = Offset(centerX, centerY),
+                            radius = (w * 0.82f).coerceAtLeast(1f)
+                        ),
+                        center = Offset(centerX, centerY),
+                        radius = w * 0.82f
+                    )
+
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                palette.auroraB.copy(alpha = glowStrength * 0.32f),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 1.02f, h * 0.86f),
+                            radius = (w * 0.72f).coerceAtLeast(1f)
+                        ),
+                        center = Offset(w * 1.02f, h * 0.86f),
+                        radius = w * 0.72f
+                    )
+
+                    // Outward aurora ripple on VPN connect
+                    val waveP = connectWave.value
+                    if (waveP > 0.002f && waveP < 0.998f) {
+                        val waveCenter = Offset(w * 0.5f, h * 0.42f)
+                        val maxR = maxOf(w, h) * 0.92f
+                        val waveR = w * 0.14f + maxR * waveP
+                        val waveFade = (1f - waveP) * (1f - waveP)
+                        drawCircle(
+                            color = palette.accentGlow.copy(alpha = 0.34f * waveFade),
+                            radius = waveR,
+                            center = waveCenter,
+                            style = Stroke(width = (connectOuterStrokeBase * (1f - waveP * 0.55f)).coerceAtLeast(2f)),
+                            blendMode = BlendMode.Screen
                         )
+                        drawCircle(
+                            color = palette.auroraB.copy(alpha = 0.22f * waveFade),
+                            radius = (waveR * 0.76f).coerceAtLeast(1f),
+                            center = waveCenter,
+                            style = Stroke(width = (connectInnerStrokeBase * (1f - waveP * 0.4f)).coerceAtLeast(1.5f)),
+                            blendMode = BlendMode.Screen
+                        )
+                    }
 
-                        "fireflies" -> {
-                            val rawPulse = 0.5f + 0.5f * sin(t * (0.95f + p.speedY * 14f) + p.phase * 1.7f)
-                            val pulse = 0.22f + 0.78f * rawPulse * rawPulse
-                            val a = (p.alpha * pulse).coerceIn(0f, 1f)
-                            val center = Offset(px, py)
-                            drawCircle(
-                                color = fireflyHaloColor.copy(alpha = a * 0.14f),
-                                radius = r * 4.2f,
-                                center = center
-                            )
-                            drawCircle(
-                                color = particleColor.copy(alpha = a * 0.34f),
-                                radius = r * 2.1f,
-                                center = center
-                            )
-                            drawCircle(
-                                color = fireflyCoreColor.copy(alpha = (a * 1.15f).coerceAtMost(0.95f)),
-                                radius = r * 0.72f,
-                                center = center
-                            )
-                        }
+                    // Inward-collapsing cool-down wave on VPN disconnect
+                    val discP = disconnectWave.value
+                    if (discP > 0.002f && discP < 0.998f) {
+                        val waveCenter = Offset(w * 0.5f, h * 0.42f)
+                        val maxR = maxOf(w, h) * 0.80f
+                        val env = sin(discP * PI.toFloat())
+                        val outerR = (maxR * (1f - discP * 0.84f)).coerceAtLeast(w * 0.10f)
+                        val innerR = (outerR * 1.18f).coerceAtLeast(w * 0.12f)
+                        drawCircle(
+                            color = palette.glassBorder.copy(alpha = 0.34f * env),
+                            radius = outerR,
+                            center = waveCenter,
+                            style = Stroke(width = (disconnectOuterStrokeBase * (0.45f + 0.55f * (1f - discP))).coerceAtLeast(2f)),
+                            blendMode = BlendMode.Screen
+                        )
+                        drawCircle(
+                            color = palette.accentGlow.copy(alpha = 0.22f * env),
+                            radius = innerR,
+                            center = waveCenter,
+                            style = Stroke(width = (disconnectInnerStrokeBase * (1f - discP * 0.5f)).coerceAtLeast(1.5f)),
+                            blendMode = BlendMode.Screen
+                        )
+                    }
 
-                        "stars" -> {
-                            val rawSpark = 0.5f + 0.5f * sin(t * (1.4f + p.speedY * 22f) + p.phase * 2.7f)
-                            val spark = 0.28f + 0.72f * rawSpark * rawSpark
-                            val a = (p.alpha * spark).coerceIn(0f, 1f)
-                            val center = Offset(px, py)
-                            if (p.radius > 2.35f) {
-                                drawCircle(
-                                    color = palette.particleTint.copy(alpha = a * 0.20f),
-                                    radius = r * 2.4f,
-                                    center = center
-                                )
-                                val s = r * (1.9f + 0.45f * spark)
-                                withTransform({
-                                    translate(px, py)
-                                    scale(s, s, pivot = Offset.Zero)
-                                }) {
-                                    drawPath(star4, color = particleColor.copy(alpha = (a * 1.05f).coerceAtMost(0.95f)))
+                    if (particles.isNotEmpty()) {
+                        val particleType = config.particleType
+                        for (i in particles.indices) {
+                            val p = particles[i]
+                            val driftX = when (particleType) {
+                                "fireflies" -> (sin(t * 0.55f + p.phase) + 0.45f * cos(t * 0.31f + p.phase * 1.9f)) * p.driftAmp * 1.35f
+                                "stars" -> sin(t * 0.16f + p.phase) * p.driftAmp * 0.18f
+                                else -> sin(t * 0.8f + p.phase) * p.driftAmp
+                            }
+                            val px = (p.x + driftX) * w
+                            val py = p.y * h
+                            val twinkle = 0.55f + 0.45f * sin(t * 1.3f + p.phase * 2.1f)
+                            val r = p.radius * density * 0.5f
+                            when (particleType) {
+                                "sakura" -> {
+                                    val tumble = 0.42f + 0.58f * kotlin.math.abs(cos(t * 1.85f + p.phase))
+                                    val pa = (p.alpha * twinkle * 0.92f).coerceIn(0f, 1f)
+                                    withTransform({
+                                        translate(px, py)
+                                        rotate(p.angle, pivot = Offset.Zero)
+                                        scale(r * 1.48f * tumble, r * 1.48f, pivot = Offset.Zero)
+                                    }) {
+                                        drawPath(petal, color = particleColor.copy(alpha = pa))
+                                        drawPath(petal, color = sakuraHighlight.copy(alpha = pa * 0.36f))
+                                    }
                                 }
-                            } else {
-                                drawCircle(
-                                    color = particleColor.copy(alpha = a * 0.92f),
-                                    radius = r * 0.62f,
-                                    center = center
-                                )
-                            }
-                        }
 
-                        else -> {
-                            drawCircle(
-                                color = particleColor.copy(alpha = p.alpha * twinkle),
-                                radius = r,
-                                center = Offset(px, py)
-                            )
-                            if (p.radius > 2.5f) {
-                                val arm = r * 2.1f
-                                drawLine(
-                                    particleColor.copy(alpha = p.alpha * twinkle * 0.55f),
-                                    Offset(px - arm, py),
-                                    Offset(px + arm, py),
-                                    strokeWidth = 0.9.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                                drawLine(
-                                    particleColor.copy(alpha = p.alpha * twinkle * 0.55f),
-                                    Offset(px, py - arm),
-                                    Offset(px, py + arm),
-                                    strokeWidth = 0.9.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
+                                "ice_dust" -> {
+                                    val ia = (p.alpha * twinkle * 0.84f).coerceIn(0f, 1f)
+                                    withTransform({
+                                        translate(px, py)
+                                        rotate(p.angle, pivot = Offset.Zero)
+                                        scale(r * 1.25f, r * 1.25f, pivot = Offset.Zero)
+                                    }) {
+                                        drawPath(diamond, color = particleColor.copy(alpha = ia))
+                                    }
+                                    if (twinkle > 0.86f && p.depth > 0.85f) {
+                                        val flash = ((twinkle - 0.86f) / 0.14f) * ia
+                                        val arm = r * 2.6f
+                                        drawLine(
+                                            Color.White.copy(alpha = flash * 0.85f),
+                                            Offset(px - arm, py),
+                                            Offset(px + arm, py),
+                                            strokeWidth = iceFlashStroke,
+                                            cap = StrokeCap.Round
+                                        )
+                                        drawLine(
+                                            Color.White.copy(alpha = flash * 0.85f),
+                                            Offset(px, py - arm),
+                                            Offset(px, py + arm),
+                                            strokeWidth = iceFlashStroke,
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+
+                                "snow" -> {
+                                    val sa = (p.alpha * twinkle).coerceIn(0f, 1f)
+                                    val center = Offset(px, py)
+                                    drawCircle(
+                                        color = particleColor.copy(alpha = sa * 0.15f),
+                                        radius = r * 3.0f,
+                                        center = center
+                                    )
+                                    drawCircle(
+                                        color = particleColor.copy(alpha = sa * 0.32f),
+                                        radius = r * 1.7f,
+                                        center = center
+                                    )
+                                    drawCircle(
+                                        color = particleColor.copy(alpha = sa),
+                                        radius = r * 0.85f,
+                                        center = center
+                                    )
+                                    if (p.radius > 1.95f) {
+                                        val arm = r * (2.3f + 0.35f * twinkle)
+                                        val rotRad = p.angle * 0.017453292f
+                                        val spokeColor = particleColor.copy(alpha = sa * 0.72f)
+                                        val branchColor = particleColor.copy(alpha = sa * 0.58f)
+                                        val branch = arm * 0.30f
+                                        for (spoke in 0 until 6) {
+                                            val a = rotRad + spoke * 1.0471976f
+                                            val dx = cos(a)
+                                            val dy = sin(a)
+                                            val tip = Offset(px + dx * arm, py + dy * arm)
+                                            drawLine(
+                                                color = spokeColor,
+                                                start = center,
+                                                end = tip,
+                                                strokeWidth = snowSpokeStroke,
+                                                cap = StrokeCap.Round
+                                            )
+                                            val bx = px + dx * arm * 0.62f
+                                            val by = py + dy * arm * 0.62f
+                                            val branchBase = Offset(bx, by)
+                                            val ba1 = a + 0.65f
+                                            drawLine(
+                                                color = branchColor,
+                                                start = branchBase,
+                                                end = Offset(bx + cos(ba1) * branch, by + sin(ba1) * branch),
+                                                strokeWidth = snowBranchStroke,
+                                                cap = StrokeCap.Round
+                                            )
+                                            val ba2 = a - 0.65f
+                                            drawLine(
+                                                color = branchColor,
+                                                start = branchBase,
+                                                end = Offset(bx + cos(ba2) * branch, by + sin(ba2) * branch),
+                                                strokeWidth = snowBranchStroke,
+                                                cap = StrokeCap.Round
+                                            )
+                                        }
+                                    }
+                                }
+
+                                "aurora" -> {
+                                    val aa = (p.alpha * twinkle).coerceIn(0f, 1f)
+                                    val center = Offset(px, py)
+                                    val tint = when (p.tintVariant) {
+                                        0 -> particleColor
+                                        1 -> palette.auroraB
+                                        else -> palette.accentGlow
+                                    }
+                                    drawCircle(color = tint.copy(alpha = aa * 0.14f), radius = r * 3.1f, center = center)
+                                    drawCircle(color = tint.copy(alpha = aa * 0.34f), radius = r * 1.75f, center = center)
+                                    drawCircle(color = Color.White.copy(alpha = aa * 0.72f), radius = r * 0.62f, center = center)
+                                }
+
+                                "fireflies" -> {
+                                    val rawPulse = 0.5f + 0.5f * sin(t * (0.95f + p.speedY * 14f) + p.phase * 1.7f)
+                                    val pulse = 0.22f + 0.78f * rawPulse * rawPulse
+                                    val a = (p.alpha * pulse).coerceIn(0f, 1f)
+                                    val center = Offset(px, py)
+                                    drawCircle(
+                                        color = fireflyHaloColor.copy(alpha = a * 0.14f),
+                                        radius = r * 4.4f,
+                                        center = center
+                                    )
+                                    drawCircle(
+                                        color = particleColor.copy(alpha = a * 0.36f),
+                                        radius = r * 2.15f,
+                                        center = center
+                                    )
+                                    drawCircle(
+                                        color = fireflyCoreColor.copy(alpha = (a * 1.15f).coerceAtMost(0.96f)),
+                                        radius = r * 0.75f,
+                                        center = center
+                                    )
+                                }
+
+                                "stars" -> {
+                                    val rawSpark = 0.5f + 0.5f * sin(t * (1.4f + p.speedY * 22f) + p.phase * 2.7f)
+                                    val spark = 0.28f + 0.72f * rawSpark * rawSpark
+                                    val a = (p.alpha * spark).coerceIn(0f, 1f)
+                                    val center = Offset(px, py)
+                                    val starTint = when (p.tintVariant) {
+                                        0 -> particleColor
+                                        1 -> starBlue
+                                        else -> starRose
+                                    }
+                                    if (p.radius > 2.35f) {
+                                        drawCircle(
+                                            color = palette.particleTint.copy(alpha = a * 0.20f),
+                                            radius = r * 2.5f,
+                                            center = center
+                                        )
+                                        val s = r * (1.9f + 0.48f * spark)
+                                        withTransform({
+                                            translate(px, py)
+                                            scale(s, s, pivot = Offset.Zero)
+                                        }) {
+                                            drawPath(star4, color = starTint.copy(alpha = (a * 1.05f).coerceAtMost(0.96f)))
+                                        }
+                                    } else {
+                                        drawCircle(
+                                            color = starTint.copy(alpha = a * 0.92f),
+                                            radius = r * 0.64f,
+                                            center = center
+                                        )
+                                    }
+                                }
+
+                                else -> {
+                                    val ea = (p.alpha * twinkle).coerceIn(0f, 1f)
+                                    val center = Offset(px, py)
+                                    drawCircle(color = particleColor.copy(alpha = ea * 0.22f), radius = r * 2.1f, center = center)
+                                    drawCircle(color = particleColor.copy(alpha = ea), radius = r, center = center)
+                                    if (p.radius > 2.4f) {
+                                        val arm = r * 2.2f
+                                        drawLine(
+                                            particleColor.copy(alpha = ea * 0.58f),
+                                            Offset(px - arm, py),
+                                            Offset(px + arm, py),
+                                            strokeWidth = starArmStroke,
+                                            cap = StrokeCap.Round
+                                        )
+                                        drawLine(
+                                            particleColor.copy(alpha = ea * 0.58f),
+                                            Offset(px, py - arm),
+                                            Offset(px, py + arm),
+                                            strokeWidth = starArmStroke,
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (particleType == "stars") {
+                            for (slot in 0 until 2) {
+                                val period = if (slot == 0) 8.6f else 13.4f
+                                val offset = if (slot == 0) 2.2f else 7.9f
+                                val duration = 0.72f
+                                val elapsed = t + offset
+                                val phaseTime = elapsed % period
+                                if (phaseTime < duration) {
+                                    val cycleIdx = (elapsed / period).toInt()
+                                    val progress = phaseTime / duration
+                                    val env = sin(progress * PI.toFloat())
+                                    val seed = cycleIdx * 37 + slot * 101
+                                    val startX = (0.18f + ((seed * 29) % 72) / 100f) * w
+                                    val startY = (0.05f + ((seed * 17) % 34) / 100f) * h
+                                    val dirX = if (slot == 0) -1f else 1f
+                                    val travelX = dirX * w * 0.34f
+                                    val travelY = h * 0.19f
+                                    val headX = startX + travelX * progress
+                                    val headY = startY + travelY * progress
+                                    val tailFrac = (0.28f * env).coerceAtLeast(0.04f)
+                                    val tailX = headX - travelX * tailFrac
+                                    val tailY = headY - travelY * tailFrac
+                                    val meteorAlpha = 0.78f * env
+                                    val tailBrush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            palette.accentGlow.copy(alpha = meteorAlpha * 0.45f),
+                                            Color.White.copy(alpha = meteorAlpha)
+                                        ),
+                                        start = Offset(tailX, tailY),
+                                        end = Offset(headX, headY)
+                                    )
+                                    drawLine(
+                                        brush = tailBrush,
+                                        start = Offset(tailX, tailY),
+                                        end = Offset(headX, headY),
+                                        strokeWidth = meteorStroke,
+                                        cap = StrokeCap.Round
+                                    )
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = meteorAlpha),
+                                        radius = meteorDotR,
+                                        center = Offset(headX, headY)
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (particleType == "stars") {
-                    for (slot in 0 until 2) {
-                        val period = if (slot == 0) 8.6f else 13.4f
-                        val offset = if (slot == 0) 2.2f else 7.9f
-                        val duration = 0.72f
-                        val elapsed = t + offset
-                        val phaseTime = elapsed % period
-                        if (phaseTime < duration) {
-                            val cycleIdx = (elapsed / period).toInt()
-                            val progress = phaseTime / duration
-                            val env = sin(progress * PI.toFloat())
-                            val seed = cycleIdx * 37 + slot * 101
-                            val startX = (0.18f + ((seed * 29) % 72) / 100f) * w
-                            val startY = (0.05f + ((seed * 17) % 34) / 100f) * h
-                            val dirX = if (slot == 0) -1f else 1f
-                            val travelX = dirX * w * 0.34f
-                            val travelY = h * 0.19f
-                            val headX = startX + travelX * progress
-                            val headY = startY + travelY * progress
-                            val tailFrac = (0.28f * env).coerceAtLeast(0.04f)
-                            val tailX = headX - travelX * tailFrac
-                            val tailY = headY - travelY * tailFrac
-                            val meteorAlpha = 0.78f * env
-                            val tailBrush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    palette.accentGlow.copy(alpha = meteorAlpha * 0.45f),
-                                    Color.White.copy(alpha = meteorAlpha)
-                                ),
-                                start = Offset(tailX, tailY),
-                                end = Offset(headX, headY)
-                            )
-                            drawLine(
-                                brush = tailBrush,
-                                start = Offset(tailX, tailY),
-                                end = Offset(headX, headY),
-                                strokeWidth = 1.6.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                            drawCircle(
-                                color = Color.White.copy(alpha = meteorAlpha),
-                                radius = 1.7.dp.toPx(),
-                                center = Offset(headX, headY)
-                            )
-                        }
-                    }
+
+                    drawRect(vignetteBrush)
+                    drawRect(bottomFadeBrush)
+                    drawRect(topSheenBrush)
                 }
             }
-
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Transparent,
-                        0.60f to Color.Transparent,
-                        1f to palette.backgroundBottom.copy(alpha = 0.52f)
-                    ),
-                    center = Offset(w * 0.5f, h * 0.46f),
-                    radius = w * 0.95f
-                )
-            )
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0.74f to Color.Transparent,
-                    1f to palette.backgroundBottom.copy(alpha = 0.68f)
-                )
-            )
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.05f),
-                    0.14f to Color.Transparent
-                )
-            )
-        }
-
+    ) {
         content()
     }
 }
@@ -1182,19 +1340,25 @@ fun PulsingDot(
     size: Dp = 7.dp
 ) {
     val transition = rememberInfiniteTransition(label = "pulseDot")
-    val pulse by transition.animateFloat(
+    val pulseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
+            animation = tween(2000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulse"
     )
     Canvas(modifier.size(size)) {
+        val p1 = pulseState.value
+        val p2 = (p1 + 0.5f) % 1f
         val radius = this.size.minDimension / 2f
-        drawCircle(color.copy(alpha = (1f - pulse) * 0.5f), radius = radius * (1f + pulse * 1.6f))
-        drawCircle(color, radius = radius * 0.55f)
+        val a1 = (1f - p1) * (1f - p1) * 0.52f
+        val a2 = (1f - p2) * (1f - p2) * 0.42f
+        drawCircle(color.copy(alpha = a1), radius = radius * (0.95f + p1 * 1.95f))
+        drawCircle(color.copy(alpha = a2), radius = radius * (0.95f + p2 * 1.95f))
+        drawCircle(color, radius = radius * 0.62f)
+        drawCircle(Color.White.copy(alpha = 0.65f), radius = radius * 0.24f)
     }
 }
 
@@ -1205,16 +1369,27 @@ fun AuroraProgressBar(
     height: Dp = 6.dp
 ) {
     val palette = LocalAuroraPalette.current
-    val animated by animateFloatAsState(
+    val animatedState = animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = AuroraMotion.outTween(700),
         label = "progress"
+    )
+    val shimmerState = rememberInfiniteTransition(label = "progressShimmer").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer"
     )
     Canvas(
         modifier
             .fillMaxWidth()
             .height(height)
     ) {
+        val animated = animatedState.value
+        val shimmer = shimmerState.value
         val r = size.height / 2f
         drawRoundRect(
             color = palette.glassBorder.copy(alpha = 0.28f),
@@ -1229,9 +1404,25 @@ fun AuroraProgressBar(
                 size = Size(fillWidth, size.height),
                 cornerRadius = CornerRadius(r)
             )
+            val sheenW = (fillWidth * 0.34f).coerceAtLeast(size.height * 2f)
+            val sheenX = -sheenW + shimmer * (fillWidth + sheenW)
+            val clippedStart = sheenX.coerceIn(0f, fillWidth)
+            val clippedEnd = (sheenX + sheenW).coerceIn(0f, fillWidth)
+            if (clippedEnd > clippedStart + 1f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.38f), Color.Transparent),
+                        startX = sheenX,
+                        endX = sheenX + sheenW
+                    ),
+                    topLeft = Offset(clippedStart, 0f),
+                    size = Size(clippedEnd - clippedStart, size.height),
+                    cornerRadius = CornerRadius(r)
+                )
+            }
             drawCircle(
-                color = Color.White.copy(alpha = 0.75f),
-                radius = size.height * 0.20f,
+                color = Color.White.copy(alpha = 0.85f),
+                radius = size.height * 0.24f,
                 center = Offset(fillWidth - r, size.height / 2f)
             )
         }

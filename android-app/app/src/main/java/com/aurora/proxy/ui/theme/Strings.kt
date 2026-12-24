@@ -74,9 +74,26 @@ class AuroraStrings(val isRu: Boolean = true) {
         "Blocks dangerous and phishing sites separately from ad blocking"
     )
     val protectionFootnote = s(
-        "Настройки сохраняются на устройстве и применяются при следующем подключении VPN.",
-        "Settings are saved on this device and apply on the next VPN connection."
+        "Настройки сохраняются на устройстве и применяются автоматически.",
+        "Settings are saved on this device and applied automatically."
     )
+    fun blockedStats(session: Long, total: Long) = s(
+        "Заблокировано: $session за сессию · $total всего",
+        "Blocked: $session this session · $total total"
+    )
+    fun blockedTotalOnly(total: Long) = s(
+        "Всего заблокировано: $total",
+        "Total blocked: $total"
+    )
+    val blockedActiveZero = s(
+        "Защита активна · заблокировано: 0",
+        "Protection active · blocked: 0"
+    )
+    fun blockedHomeBadge(session: Long, total: Long) = if (session > 0L) {
+        s("Заблокировано рекламы и трекеров: $session", "Ads & trackers blocked: $session")
+    } else {
+        s("Защита от рекламы активна · всего: $total", "Ad shield active · total: $total")
+    }
     val particlesTitle = s("Частицы", "Particles")
     fun particlesSub(hz: Int) = s("Плавная анимация на фоне · экран $hz Гц", "Smooth background animation · $hz Hz screen")
     val density = s("Плотность", "Density")

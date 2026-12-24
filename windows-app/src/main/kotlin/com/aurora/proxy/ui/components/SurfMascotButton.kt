@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
@@ -211,25 +212,28 @@ fun SurfMascotButton(
         }
     }
 
-    val blinkAmountState = remember { mutableFloatStateOf(1f) }
+    val blinkAnim = remember { Animatable(1f) }
+    val winkAnim = remember { Animatable(0f) }
     val winkSideState = remember { mutableIntStateOf(0) }
     LaunchedEffect(isConnected, config.showMascot) {
         if (!config.showMascot) return@LaunchedEffect
         val rng = Random(System.nanoTime() xor 0x5EED)
         while (true) {
-            delay(2400L + rng.nextLong(0, 3800))
-            blinkAmountState.floatValue = 0.06f
-            delay(92)
-            blinkAmountState.floatValue = 1f
-            if (rng.nextFloat() < 0.26f) {
-                delay(150)
-                blinkAmountState.floatValue = 0.06f
-                delay(80)
-                blinkAmountState.floatValue = 1f
+            delay(2300L + rng.nextLong(0, 3400))
+            blinkAnim.animateTo(0.06f, tween(65, easing = FastOutSlowInEasing))
+            delay(28)
+            blinkAnim.animateTo(1f, tween(95, easing = FastOutSlowInEasing))
+            if (rng.nextFloat() < 0.28f) {
+                delay(125)
+                blinkAnim.animateTo(0.06f, tween(58, easing = FastOutSlowInEasing))
+                delay(20)
+                blinkAnim.animateTo(1f, tween(88, easing = FastOutSlowInEasing))
             }
-            if (isConnected && rng.nextFloat() < 0.18f) {
+            if (isConnected && rng.nextFloat() < 0.20f) {
                 winkSideState.intValue = if (rng.nextBoolean()) 1 else -1
-                delay(170)
+                winkAnim.animateTo(1f, tween(75, easing = FastOutSlowInEasing))
+                delay(145)
+                winkAnim.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
                 winkSideState.intValue = 0
             }
         }
@@ -237,6 +241,7 @@ fun SurfMascotButton(
 
     val celebrate = remember { Animatable(0f) }
     val snowBurst = remember { Animatable(0f) }
+    val disconnectWave = remember { Animatable(0f) }
     val spinAngle = remember { Animatable(0f) }
     val wobbleAngle = remember { Animatable(0f) }
     val squintAmount = remember { Animatable(0f) }
@@ -248,6 +253,7 @@ fun SurfMascotButton(
     val blushBoost = remember { Animatable(0f) }
     val jellyX = remember { Animatable(1f) }
     val jellyY = remember { Animatable(1f) }
+    val hopOffsetY = remember { Animatable(0f) }
     var wasConnected by remember { mutableIntStateOf(if (isConnected) 1 else 0) }
     val trickJobRef = remember { arrayOfNulls<Job>(1) }
 
@@ -263,6 +269,7 @@ fun SurfMascotButton(
         launch { blushBoost.animateTo(0f, tween(260, easing = FastOutSlowInEasing)) }
         launch { squintAmount.animateTo(0f, tween(220, easing = FastOutSlowInEasing)) }
         launch { wobbleAngle.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 320f)) }
+        launch { hopOffsetY.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 320f)) }
     }
 
     suspend fun triggerWhooshSpin(direction: Float = 1f) = coroutineScope {
@@ -386,7 +393,7 @@ fun SurfMascotButton(
                     }
                     wobbleAngle.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 280f))
                 }
-                else -> {
+                3 -> {
 
                     val side = if (Random.nextBoolean()) 1f else -1f
                     idleLookX = 0.85f * side
@@ -401,13 +408,58 @@ fun SurfMascotButton(
                         launch { leftArmLift.animateTo(0.75f, spring(dampingRatio = 0.62f, stiffness = 260f)) }
                         launch { leftArmAngle.animateTo(-22f, tween(220, easing = FastOutSlowInEasing)) }
                     }
-                    delay(340)
+                    delay(300)
                     winkSideState.intValue = if (side > 0f) 1 else -1
-                    delay(240)
+                    winkAnim.animateTo(1f, tween(80, easing = FastOutSlowInEasing))
+                    delay(220)
+                    winkAnim.animateTo(0f, tween(95, easing = FastOutSlowInEasing))
                     winkSideState.intValue = 0
-                    delay(460)
+                    delay(420)
                     idleLookX = 0f
                     idleLookY = 0f
+                }
+                4 -> {
+                    // Happy playful double-hop + cheer
+                    launch { squintAmount.animateTo(0.95f, tween(150, easing = FastOutSlowInEasing)) }
+                    launch { blushBoost.animateTo(0.72f, tween(200, easing = FastOutSlowInEasing)) }
+                    launch { leftArmLift.animateTo(0.95f, spring(dampingRatio = 0.54f, stiffness = 280f)) }
+                    launch { rightArmLift.animateTo(0.95f, spring(dampingRatio = 0.54f, stiffness = 280f)) }
+                    launch { leftArmAngle.animateTo(-24f, tween(180)) }
+                    launch { rightArmAngle.animateTo(24f, tween(180)) }
+                    repeat(2) {
+                        launch {
+                            jellyX.animateTo(1.10f, tween(95, easing = FastOutSlowInEasing))
+                            jellyX.animateTo(0.91f, tween(145, easing = FastOutSlowInEasing))
+                            jellyX.animateTo(1.06f, tween(120, easing = FastOutSlowInEasing))
+                            jellyX.animateTo(1f, spring(dampingRatio = 0.58f, stiffness = 340f))
+                        }
+                        launch {
+                            jellyY.animateTo(0.90f, tween(95, easing = FastOutSlowInEasing))
+                            jellyY.animateTo(1.11f, tween(145, easing = FastOutSlowInEasing))
+                            jellyY.animateTo(0.94f, tween(120, easing = FastOutSlowInEasing))
+                            jellyY.animateTo(1f, spring(dampingRatio = 0.58f, stiffness = 340f))
+                        }
+                        delay(85)
+                        hopOffsetY.animateTo(-14f, tween(155, easing = CubicBezierEasing(0.20f, 0.85f, 0.35f, 1f)))
+                        hopOffsetY.animateTo(0f, spring(dampingRatio = 0.56f, stiffness = 360f))
+                        delay(90)
+                    }
+                }
+                else -> {
+                    // Cozy deep stretch & peaceful float
+                    launch { squintAmount.animateTo(0.88f, tween(240, easing = FastOutSlowInEasing)) }
+                    launch { blushBoost.animateTo(0.55f, tween(260, easing = FastOutSlowInEasing)) }
+                    launch { jellyX.animateTo(1.08f, tween(420, easing = FastOutSlowInEasing)) }
+                    launch { jellyY.animateTo(0.94f, tween(420, easing = FastOutSlowInEasing)) }
+                    launch { leftArmLift.animateTo(0.65f, tween(380, easing = FastOutSlowInEasing)) }
+                    launch { rightArmLift.animateTo(0.65f, tween(380, easing = FastOutSlowInEasing)) }
+                    launch { leftArmAngle.animateTo(-16f, tween(380, easing = FastOutSlowInEasing)) }
+                    launch { rightArmAngle.animateTo(16f, tween(380, easing = FastOutSlowInEasing)) }
+                    hopOffsetY.animateTo(-6f, tween(440, easing = FastOutSlowInEasing))
+                    delay(480)
+                    launch { jellyX.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 240f)) }
+                    launch { jellyY.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 240f)) }
+                    hopOffsetY.animateTo(0f, spring(dampingRatio = 0.70f, stiffness = 240f))
                 }
             }
         } finally {
@@ -421,7 +473,7 @@ fun SurfMascotButton(
         gestureId: Int? = null
     ) = coroutineScope {
         shapeMode = targetMode
-        val chosenGesture = gestureId ?: Random.nextInt(4)
+        val chosenGesture = gestureId ?: Random.nextInt(6)
         val gestureJob = launch {
             playExpressiveGesture(chosenGesture)
         }
@@ -459,6 +511,7 @@ fun SurfMascotButton(
         launch { rightArmAngle.animateTo(0f, soft) }
         launch { armsInward.animateTo(0f, soft) }
         launch { blushBoost.animateTo(0f, soft) }
+        launch { hopOffsetY.animateTo(0f, soft) }
     }
 
     fun startPriorityTrick(block: suspend CoroutineScope.() -> Unit) {
@@ -487,7 +540,43 @@ fun SurfMascotButton(
         }
     }
 
-    val fxJobs = remember { arrayOfNulls<Job>(2) }
+    suspend fun triggerDisconnectFarewell(direction: Float = -1f) = coroutineScope {
+        val pawJob = launch {
+            launch { squintAmount.animateTo(0.85f, tween(160, easing = FastOutSlowInEasing)) }
+            launch {
+                jellyX.animateTo(1.09f, tween(150, easing = FastOutSlowInEasing))
+                jellyX.animateTo(0.94f, tween(180, easing = FastOutSlowInEasing))
+                jellyX.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 280f))
+            }
+            launch {
+                jellyY.animateTo(0.91f, tween(150, easing = FastOutSlowInEasing))
+                jellyY.animateTo(1.07f, tween(180, easing = FastOutSlowInEasing))
+                jellyY.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 280f))
+            }
+            launch {
+                hopOffsetY.animateTo(-7f, tween(150, easing = FastOutSlowInEasing))
+                hopOffsetY.animateTo(5f, tween(220, easing = FastOutSlowInEasing))
+                hopOffsetY.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 260f))
+            }
+            launch {
+                rightArmLift.animateTo(0.88f, spring(dampingRatio = 0.62f, stiffness = 280f))
+                repeat(2) {
+                    rightArmAngle.animateTo(26f, tween(150, easing = FastOutSlowInEasing))
+                    rightArmAngle.animateTo(-10f, tween(150, easing = FastOutSlowInEasing))
+                }
+                rightArmAngle.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 280f))
+                rightArmLift.animateTo(0f, spring(dampingRatio = 0.68f, stiffness = 260f))
+            }
+            delay(560)
+            squintAmount.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+        }
+        wobbleAngle.animateTo(9f * direction, tween(140, easing = FastOutSlowInEasing))
+        wobbleAngle.animateTo(-7f * direction, tween(180, easing = FastOutSlowInEasing))
+        wobbleAngle.animateTo(0f, spring(dampingRatio = 0.64f, stiffness = 300f))
+        pawJob.join()
+    }
+
+    val fxJobs = remember { arrayOfNulls<Job>(3) }
 
     LaunchedEffect(isConnected) {
         if (isConnected) {
@@ -545,20 +634,27 @@ fun SurfMascotButton(
 
             fxJobs[1]?.cancel()
             fxJobs[1] = scope.launch { triggerSnowBurst() }
+            fxJobs[2]?.cancel()
+            fxJobs[2] = scope.launch {
+                disconnectWave.snapTo(0f)
+                disconnectWave.animateTo(1f, tween(820, easing = CubicBezierEasing(0.18f, 0.88f, 0.30f, 1f)))
+                disconnectWave.snapTo(0f)
+            }
             fxJobs[0]?.cancel()
             fxJobs[0] = scope.launch {
-                celebrate.animateTo(0.75f, tween(340, easing = FastOutSlowInEasing))
-                celebrate.animateTo(0f, tween(320, easing = FastOutSlowInEasing))
+                celebrate.animateTo(0.55f, tween(280, easing = FastOutSlowInEasing))
+                celebrate.animateTo(0f, tween(340, easing = FastOutSlowInEasing))
             }
             startPriorityTrick {
                 resetGestureState()
                 val rng = Random(System.nanoTime() xor 0xD15C)
                 val direction = if (rng.nextBoolean()) -1f else 1f
+                val roll = rng.nextFloat()
 
-                if (rng.nextFloat() < 0.65f) {
-                    triggerWhooshSpin(direction)
-                } else {
-                    triggerSleepyTwirl(direction)
+                when {
+                    roll < 0.42f -> triggerDisconnectFarewell(direction)
+                    roll < 0.72f -> triggerSleepyTwirl(direction)
+                    else -> triggerWhooshSpin(direction)
                 }
                 if (shapeMorph.value > 0.01f) {
                     shapeMorph.animateTo(
@@ -587,9 +683,9 @@ fun SurfMascotButton(
 
                             triggerWhooshSpin(if (rng.nextBoolean()) 1f else -1f)
                         }
-                        roll < 0.36f -> {
+                        roll < 0.38f -> {
 
-                            playExpressiveGesture(rng.nextInt(4))
+                            playExpressiveGesture(rng.nextInt(6))
                         }
                         roll < 0.54f -> {
 
@@ -688,10 +784,16 @@ fun SurfMascotButton(
     )
 
     val shapePath = remember { Path() }
+    val innerShapePath = remember { Path() }
     val haloPath = remember { Path() }
     val orbitSegmentPath = remember { Path() }
+    val secondaryOrbitPath = remember { Path() }
     val wavePath = remember { Path() }
+    val sparklePath = remember { Path() }
+    val eyeArcPath = remember { Path() }
+    val mouthPath = remember { Path() }
     val haloMeasure = remember { PathMeasure() }
+    val unitShapeCoords = remember { FloatArray(MASCOT_SHAPE_STEPS * 2) }
 
     Box(
         modifier = modifier.size(252.dp),
@@ -700,7 +802,7 @@ fun SurfMascotButton(
         Canvas(modifier = Modifier.size(252.dp)) {
             val pressScale = pressScaleState.value
             val breathe = breatheState.value
-            val orbit = orbitState.value
+            val orbit = orbitState.floatValue
             val dustCycle = dustCycleState.value
             val wave = waveState.value
             val lookX = lookXState.value
@@ -708,20 +810,29 @@ fun SurfMascotButton(
             val orbGlow = orbGlowState.value
             val connectedness = connectednessState.value
             val connectingness = connectingnessState.value
-            val blinkAmount = blinkAmountState.floatValue
+            val blinkAmount = blinkAnim.value
+            val winkProgress = winkAnim.value
             val winkSide = winkSideState.intValue
+            val morphVal = shapeMorph.value
+            val discWaveVal = disconnectWave.value
+
+            // Compute unit-radius morphed silhouette ONCE per frame for body, inner bevel, halo & all waves
+            if (morphVal > 0.008f) {
+                computeUnitMascotShape(unitShapeCoords, shapeMode, morphVal)
+            }
 
             val w = size.width
             val h = size.height
             val cx = w / 2f
             val cy = h / 2f
             val sphereRadius = size.minDimension * 0.365f
-            val bob = breathe * 2.4.dp.toPx()
+            val bob = breathe * 2.5.dp.toPx() + hopOffsetY.value.dp.toPx()
+            val connectingSway = if (connectingness > 0.01f) sin(orbit * 0.07f) * 3.5f * connectingness else 0f
             val sphereCenter = Offset(cx, cy + bob)
-            val totalRotation = spinAngle.value + wobbleAngle.value
+            val totalRotation = spinAngle.value + wobbleAngle.value + connectingSway
             val isSpinning = abs(spinAngle.value) > 1f && abs(spinAngle.value) < 359f
-            val effScaleX = pressScale * jellyX.value
-            val effScaleY = pressScale * jellyY.value
+            val effScaleX = pressScale * jellyX.value * (1f + breathe * 0.010f)
+            val effScaleY = pressScale * jellyY.value * (1f - breathe * 0.008f)
 
             drawMascotHalo(
                 center = sphereCenter,
@@ -731,16 +842,20 @@ fun SurfMascotButton(
                 isConnecting = isConnecting,
                 wave = wave,
                 orbit = orbit,
+                breathe = breathe,
                 celebrate = celebrate.value,
                 pressBurst = pressBurst.value,
+                disconnectWave = discWaveVal,
                 connectedness = connectedness,
-                shapeMode = shapeMode,
-                shapeMorph = shapeMorph.value,
+                connectingness = connectingness,
+                shapeMorph = morphVal,
+                unitShapeCoords = unitShapeCoords,
                 totalRotation = totalRotation,
                 scaleX = effScaleX,
                 scaleY = effScaleY,
                 haloPath = haloPath,
                 orbitSegmentPath = orbitSegmentPath,
+                secondaryOrbitPath = secondaryOrbitPath,
                 wavePath = wavePath,
                 pathMeasure = haloMeasure
             )
@@ -752,12 +867,13 @@ fun SurfMascotButton(
                 particleType = config.particleType,
                 cycle = dustCycle,
                 connectedness = connectedness,
-                shapeMorph = shapeMorph.value,
-                dust = dust
+                shapeMorph = morphVal,
+                dust = dust,
+                sparklePath = sparklePath
             )
 
             if (isSpinning) {
-                val blurR = sphereRadius * (1.07f + 0.04f * shapeMorph.value)
+                val blurR = sphereRadius * (1.07f + 0.04f * morphVal)
                 rotate(totalRotation, pivot = sphereCenter) {
                     drawArc(
                         brush = Brush.sweepGradient(
@@ -800,7 +916,7 @@ fun SurfMascotButton(
                         leftAngleExtra = leftArmAngle.value,
                         rightAngleExtra = rightArmAngle.value,
                         inward = armsInward.value,
-                        shapeMorph = shapeMorph.value
+                        shapeMorph = morphVal
                     )
                 }
 
@@ -809,22 +925,26 @@ fun SurfMascotButton(
                     radius = sphereRadius,
                     palette = palette,
                     glassOpacity = config.glassOpacity,
+                    liquidGlass = config.liquidGlass,
+                    breathe = breathe,
                     orbGlow = orbGlow,
                     celebrate = celebrate.value,
                     connectedness = connectedness,
-                    shapeMode = shapeMode,
-                    shapeMorph = shapeMorph.value,
-                    shapePath = shapePath
+                    shapeMorph = morphVal,
+                    unitShapeCoords = unitShapeCoords,
+                    shapePath = shapePath,
+                    innerShapePath = innerShapePath
                 )
 
-                if (config.showMascot && shapeMorph.value > 0.05f) {
+                if (config.showMascot && morphVal > 0.05f) {
                     drawMorphCrownDecor(
                         center = sphereCenter,
                         radius = sphereRadius,
                         palette = palette,
                         shapeMode = shapeMode,
-                        morph = shapeMorph.value,
-                        phase = orbit
+                        morph = morphVal,
+                        phase = orbit,
+                        sparklePath = sparklePath
                     )
                 }
 
@@ -841,9 +961,12 @@ fun SurfMascotButton(
                         lookY = lookY,
                         blink = blinkAmount,
                         winkSide = winkSide,
+                        winkProgress = winkProgress,
                         squint = squintAmount.value,
                         blushBoost = blushBoost.value,
-                        celebrate = celebrate.value
+                        celebrate = celebrate.value,
+                        eyeArcPath = eyeArcPath,
+                        mouthPath = mouthPath
                     )
                 } else {
                     drawPowerGlyph(
@@ -872,25 +995,6 @@ fun SurfMascotButton(
                     palette = palette
                 )
             }
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (config.liquidGlass) 0.5f else 0.28f),
-                        Color.Transparent
-                    ),
-                    center = Offset(
-                        sphereCenter.x - sphereRadius * 0.36f,
-                        sphereCenter.y - sphereRadius * 0.44f
-                    ),
-                    radius = sphereRadius * (0.44f + 0.03f * breathe)
-                ),
-                center = Offset(
-                    sphereCenter.x - sphereRadius * 0.36f,
-                    sphereCenter.y - sphereRadius * 0.44f
-                ),
-                radius = sphereRadius * (0.44f + 0.03f * breathe)
-            )
         }
 
         Box(
@@ -927,33 +1031,54 @@ private fun DrawScope.drawMascotHalo(
     isConnecting: Boolean,
     wave: Float,
     orbit: Float,
+    breathe: Float,
     celebrate: Float,
     pressBurst: Float,
+    disconnectWave: Float,
     connectedness: Float,
-    shapeMode: Int,
+    connectingness: Float,
     shapeMorph: Float,
+    unitShapeCoords: FloatArray,
     totalRotation: Float,
     scaleX: Float,
     scaleY: Float,
     haloPath: Path,
     orbitSegmentPath: Path,
+    secondaryOrbitPath: Path,
     wavePath: Path,
     pathMeasure: PathMeasure
 ) {
+    // Soft ambient breathing nebula behind the mascot
+    val auraScale = 1.48f + 0.24f * connectedness + 0.06f * breathe + 0.22f * celebrate
+    val auraAlpha = (0.14f + 0.22f * connectedness + 0.14f * connectingness + 0.18f * celebrate).coerceIn(0f, 0.65f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                palette.accent.copy(alpha = auraAlpha),
+                palette.auroraB.copy(alpha = auraAlpha * 0.36f),
+                Color.Transparent
+            ),
+            center = center,
+            radius = radius * auraScale
+        ),
+        radius = radius * auraScale,
+        center = center
+    )
 
     if (isConnected || isConnecting || connectedness > 0.01f) {
         val active = (0.58f + 0.42f * connectedness).coerceAtMost(1f)
-        repeat(2) { index ->
-            val p = (wave + index * 0.5f) % 1f
-            val ringRadius = radius + p * radius * 0.62f
-            val alpha = (1f - p) * 0.42f * active
+        val rippleCount = if (isConnecting) 3 else 2
+        for (index in 0 until rippleCount) {
+            val p = (wave + index.toFloat() / rippleCount) % 1f
+            val ringRadius = radius + p * radius * 0.66f
+            val alpha = (1f - p) * (1f - p) * (0.44f + 0.12f * connectingness) * active
             withTransform({ rotate(totalRotation, pivot = center) }) {
-                buildMascotShapePath(wavePath, center, ringRadius, shapeMode, shapeMorph)
+                applyMascotShapePath(wavePath, center, ringRadius, shapeMorph, unitShapeCoords)
                 drawPath(
                     path = wavePath,
                     color = palette.accentGlow.copy(alpha = alpha),
                     style = Stroke(
-                        width = (2.6f - p * 1.4f).dp.toPx(),
+                        width = (2.7f - p * 1.5f).dp.toPx(),
                         join = StrokeJoin.Round
                     )
                 )
@@ -961,15 +1086,41 @@ private fun DrawScope.drawMascotHalo(
         }
     }
 
+    if (disconnectWave > 0.002f && disconnectWave < 0.998f) {
+        val env = sin(disconnectWave * PI.toFloat())
+        val outerR = radius * (1.62f - disconnectWave * 0.56f)
+        val innerR = radius * (1.84f - disconnectWave * 0.70f)
+        withTransform({ rotate(totalRotation, pivot = center) }) {
+            applyMascotShapePath(wavePath, center, outerR, shapeMorph, unitShapeCoords)
+            drawPath(
+                path = wavePath,
+                color = palette.glassBorder.copy(alpha = 0.52f * env),
+                style = Stroke(
+                    width = (3.0f * (1f - disconnectWave * 0.45f)).dp.toPx(),
+                    join = StrokeJoin.Round
+                )
+            )
+            applyMascotShapePath(wavePath, center, innerR, shapeMorph, unitShapeCoords)
+            drawPath(
+                path = wavePath,
+                color = palette.accentGlow.copy(alpha = 0.28f * env),
+                style = Stroke(
+                    width = (1.8f * (1f - disconnectWave * 0.4f)).dp.toPx(),
+                    join = StrokeJoin.Round
+                )
+            )
+        }
+    }
+
     if (pressBurst > 0.001f) {
         val p = pressBurst
         withTransform({ rotate(totalRotation, pivot = center) }) {
-            buildMascotShapePath(wavePath, center, radius * (1f + p * 0.38f), shapeMode, shapeMorph)
+            applyMascotShapePath(wavePath, center, radius * (1f + p * 0.42f), shapeMorph, unitShapeCoords)
             drawPath(
                 path = wavePath,
-                color = palette.accentGlow.copy(alpha = (1f - p) * 0.5f),
+                color = palette.accentGlow.copy(alpha = (1f - p) * 0.56f),
                 style = Stroke(
-                    width = (3.2f * (1f - p)).dp.toPx(),
+                    width = (3.4f * (1f - p)).dp.toPx(),
                     join = StrokeJoin.Round
                 )
             )
@@ -981,13 +1132,13 @@ private fun DrawScope.drawMascotHalo(
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    palette.accentGlow.copy(alpha = 0.34f * p),
+                    palette.accentGlow.copy(alpha = 0.38f * p),
                     Color.Transparent
                 ),
                 center = center,
-                radius = radius * (1.4f + p * 0.7f)
+                radius = radius * (1.45f + p * 0.72f)
             ),
-            radius = radius * (1.4f + p * 0.7f),
+            radius = radius * (1.45f + p * 0.72f),
             center = center
         )
     }
@@ -997,13 +1148,14 @@ private fun DrawScope.drawMascotHalo(
         scale(scaleX = scaleX, scaleY = scaleY, pivot = center)
         rotate(totalRotation, pivot = center)
     }) {
-        buildMascotShapePath(haloPath, center, ringRadius, shapeMode, shapeMorph)
+        applyMascotShapePath(haloPath, center, ringRadius, shapeMorph, unitShapeCoords)
 
+        // Subtle outer track rim
         drawPath(
             path = haloPath,
             color = lerp(
-                palette.glassBorder.copy(alpha = 0.16f),
-                palette.accentGlow.copy(alpha = 0.28f),
+                palette.glassBorder.copy(alpha = 0.18f),
+                palette.accentGlow.copy(alpha = 0.30f),
                 connectedness
             ),
             style = Stroke(width = 1.25.dp.toPx(), join = StrokeJoin.Round)
@@ -1012,10 +1164,11 @@ private fun DrawScope.drawMascotHalo(
         pathMeasure.setPath(haloPath, forceClosed = true)
         val totalLen = pathMeasure.length
         if (totalLen > 1f) {
-            val sweepFraction = if (isConnecting) 0.78f else 0.42f
+            val sweepFraction = if (isConnecting) 0.52f else 0.42f
             val startDist = ((orbit % 360f) / 360f) * totalLen
             val sweepLen = totalLen * sweepFraction
             val endDist = startDist + sweepLen
+            val headDist = endDist % totalLen
 
             orbitSegmentPath.rewind()
             if (endDist <= totalLen) {
@@ -1026,34 +1179,74 @@ private fun DrawScope.drawMascotHalo(
             }
 
             val glowStroke = Stroke(
-                width = if (isConnected) 3.1.dp.toPx() else 2.2.dp.toPx(),
+                width = if (isConnected || isConnecting) 3.0.dp.toPx() else 2.2.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round
             )
 
-            val headAngleRad = (orbit - 90f) * (PI / 180.0)
-            val tailAngleRad = (orbit - 90f + sweepFraction * 360f) * (PI / 180.0)
-            val tailPos = Offset(
-                center.x + cos(headAngleRad).toFloat() * ringRadius,
-                center.y + sin(headAngleRad).toFloat() * ringRadius
-            )
-            val headPos = Offset(
-                center.x + cos(tailAngleRad).toFloat() * ringRadius,
-                center.y + sin(tailAngleRad).toFloat() * ringRadius
-            )
+            val tailPos = pathMeasure.getPosition(startDist)
+            val headPos = pathMeasure.getPosition(headDist)
             drawPath(
                 path = orbitSegmentPath,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        palette.accent.copy(alpha = if (isConnected) 0.18f else 0.08f),
-                        palette.accent.copy(alpha = if (isConnected) 0.72f else 0.34f),
-                        palette.accentGlow.copy(alpha = if (isConnected) 0.96f else 0.56f)
+                        palette.accent.copy(alpha = if (isConnected || isConnecting) 0.14f else 0.06f),
+                        palette.accent.copy(alpha = if (isConnected || isConnecting) 0.72f else 0.34f),
+                        palette.accentGlow.copy(alpha = if (isConnected || isConnecting) 0.98f else 0.58f)
                     ),
                     start = tailPos,
                     end = headPos
                 ),
                 style = glowStroke
             )
+
+            // Luminous comet head gliding cleanly along the exact morphed contour
+            val headGlowAlpha = (0.38f + 0.46f * connectedness + 0.35f * connectingness).coerceIn(0f, 0.95f)
+            drawCircle(
+                color = palette.accentGlow.copy(alpha = headGlowAlpha * 0.30f),
+                radius = 7.2.dp.toPx(),
+                center = headPos
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = headGlowAlpha),
+                radius = 2.4.dp.toPx(),
+                center = headPos
+            )
+
+            // Counter-orbiting opposite energy arc when connecting or connected
+            val secondAlpha = (0.28f * connectedness + 0.68f * connectingness).coerceIn(0f, 0.85f)
+            if (secondAlpha > 0.04f) {
+                val oppStart = (((orbit + 180f) % 360f) / 360f) * totalLen
+                val oppLen = totalLen * (if (isConnecting) 0.32f else 0.18f)
+                val oppEnd = oppStart + oppLen
+                val oppHead = oppEnd % totalLen
+                secondaryOrbitPath.rewind()
+                if (oppEnd <= totalLen) {
+                    pathMeasure.getSegment(oppStart, oppEnd, secondaryOrbitPath, startWithMoveTo = true)
+                } else {
+                    pathMeasure.getSegment(oppStart, totalLen, secondaryOrbitPath, startWithMoveTo = true)
+                    pathMeasure.getSegment(0f, oppEnd - totalLen, secondaryOrbitPath, startWithMoveTo = true)
+                }
+                val oppTailPos = pathMeasure.getPosition(oppStart)
+                val oppHeadPos = pathMeasure.getPosition(oppHead)
+                drawPath(
+                    path = secondaryOrbitPath,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            palette.auroraB.copy(alpha = secondAlpha * 0.75f),
+                            palette.accentGlow.copy(alpha = secondAlpha)
+                        ),
+                        start = oppTailPos,
+                        end = oppHeadPos
+                    ),
+                    style = Stroke(
+                        width = 2.1.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
         }
     }
 }
@@ -1066,13 +1259,15 @@ private fun DrawScope.drawMascotDust(
     cycle: Float,
     connectedness: Float,
     shapeMorph: Float,
-    dust: List<DustMote>
+    dust: List<DustMote>,
+    sparklePath: Path
 ) {
     val conn = connectedness.coerceIn(0f, 1f)
     val twoPi = (2.0 * PI).toFloat()
     val morphClearance = 1f + 0.075f * shapeMorph.coerceIn(0f, 1f)
 
-    dust.forEach { mote ->
+    for (i in dust.indices) {
+        val mote = dust[i]
         val angle = mote.angleRad + cycle * twoPi * mote.orbitTurns
         val radialBob = 1f + 0.042f * sin(cycle * twoPi * mote.bobCycles + mote.phase)
         val dist = radius * mote.distance * morphClearance * radialBob
@@ -1089,17 +1284,9 @@ private fun DrawScope.drawMascotDust(
 
         when (particleType) {
             "snow" -> {
-
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFEAFBFF).copy(alpha = alpha * 0.28f),
-                            Color.Transparent
-                        ),
-                        center = pos,
-                        radius = size * 2.4f
-                    ),
-                    radius = size * 2.4f,
+                    color = Color(0xFFEAFBFF).copy(alpha = alpha * 0.16f),
+                    radius = size * 2.2f,
                     center = pos
                 )
                 val arm = size * 1.45f
@@ -1140,7 +1327,8 @@ private fun DrawScope.drawMascotDust(
                     drawMiniFourPointSparkle(
                         center = pos,
                         size = size * 1.35f,
-                        color = Color(0xFFDDF8FF).copy(alpha = alpha * 0.88f)
+                        color = Color(0xFFDDF8FF).copy(alpha = alpha * 0.88f),
+                        path = sparklePath
                     )
                 }
             }
@@ -1173,7 +1361,8 @@ private fun DrawScope.drawMascotDust(
                     drawMiniFourPointSparkle(
                         center = pos,
                         size = size * 1.55f,
-                        color = Color(0xFFFFF8E7).copy(alpha = (alpha * 1.05f).coerceAtMost(0.96f))
+                        color = Color(0xFFFFF8E7).copy(alpha = (alpha * 1.05f).coerceAtMost(0.96f)),
+                        path = sparklePath
                     )
                 } else {
                     drawCircle(
@@ -1184,61 +1373,42 @@ private fun DrawScope.drawMascotDust(
                 }
             }
             else -> {
+                drawCircle(
+                    color = color.copy(alpha = alpha * 0.16f),
+                    radius = size * 2.1f,
+                    center = pos
+                )
                 if (mote.sparkle) {
                     drawMiniFourPointSparkle(
                         center = pos,
                         size = size * 1.4f,
-                        color = color.copy(alpha = alpha * 0.92f)
+                        color = color.copy(alpha = alpha * 0.92f),
+                        path = sparklePath
                     )
                 } else {
                     drawCircle(color = color.copy(alpha = alpha), radius = size * 0.58f, center = pos)
                 }
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color.copy(alpha = alpha * 0.32f), Color.Transparent),
-                        center = pos,
-                        radius = size * 2.2f
-                    ),
-                    radius = size * 2.2f,
-                    center = pos
-                )
             }
         }
     }
 }
 
-private fun buildMascotShapePath(
-    path: Path,
-    center: Offset,
-    radius: Float,
+private const val MASCOT_SHAPE_STEPS = 72
+
+private fun computeUnitMascotShape(
+    outCoords: FloatArray,
     shapeMode: Int,
     morph: Float
 ) {
-    path.rewind()
-    if (morph <= 0.008f) {
-        path.addOval(
-            androidx.compose.ui.geometry.Rect(
-                center.x - radius,
-                center.y - radius,
-                center.x + radius,
-                center.y + radius
-            )
-        )
-        return
-    }
-
-    val steps = 120
     val m = morph.coerceIn(0f, 1f)
-    for (i in 0 until steps) {
-        val theta = (i.toFloat() / steps) * (2f * PI).toFloat() - (PI / 2f).toFloat()
-        val a = theta + (PI / 2f).toFloat()
+    val twoPi = (2.0 * PI).toFloat()
+    val halfPi = (PI / 2.0).toFloat()
+    for (i in 0 until MASCOT_SHAPE_STEPS) {
+        val theta = (i.toFloat() / MASCOT_SHAPE_STEPS) * twoPi - halfPi
+        val a = theta + halfPi
         val targetScale = when (shapeMode) {
-            1 -> {
-
-                0.88f + 0.21f * cos(5f * a) + 0.03f * cos(10f * a)
-            }
+            1 -> 0.88f + 0.21f * cos(5f * a) + 0.03f * cos(10f * a)
             2 -> {
-
                 val c4 = cos(4f * a)
                 val peak = ((c4 + 1f) * 0.5f).toDouble().pow(1.45).toFloat()
                 0.70f + 0.46f * peak
@@ -1250,19 +1420,40 @@ private fun buildMascotShapePath(
                 val superR = (ca + sa).pow(-1.0 / n).toFloat()
                 (superR * 0.90f).coerceIn(0.84f, 1.12f)
             }
-            4 -> {
-
-                0.93f + 0.11f * cos(6f * a)
-            }
-            else -> {
-
-                0.90f + 0.14f * abs(cos(3f * a))
-            }
+            4 -> 0.93f + 0.11f * cos(6f * a)
+            else -> 0.90f + 0.14f * abs(cos(3f * a))
         }
-        val r = lerpFloat(1f, targetScale, m) * radius
-        val x = center.x + cos(theta) * r
-        val y = center.y + sin(theta) * r
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        val r = lerpFloat(1f, targetScale, m)
+        outCoords[i * 2] = cos(theta) * r
+        outCoords[i * 2 + 1] = sin(theta) * r
+    }
+}
+
+private fun applyMascotShapePath(
+    path: Path,
+    center: Offset,
+    radius: Float,
+    morph: Float,
+    unitShapeCoords: FloatArray?
+) {
+    path.rewind()
+    if (morph <= 0.008f || unitShapeCoords == null || unitShapeCoords.size < MASCOT_SHAPE_STEPS * 2) {
+        path.addOval(
+            androidx.compose.ui.geometry.Rect(
+                center.x - radius,
+                center.y - radius,
+                center.x + radius,
+                center.y + radius
+            )
+        )
+        return
+    }
+    val cx = center.x
+    val cy = center.y
+    path.moveTo(cx + unitShapeCoords[0] * radius, cy + unitShapeCoords[1] * radius)
+    for (i in 1 until MASCOT_SHAPE_STEPS) {
+        val idx = i * 2
+        path.lineTo(cx + unitShapeCoords[idx] * radius, cy + unitShapeCoords[idx + 1] * radius)
     }
     path.close()
 }
@@ -1346,6 +1537,8 @@ private fun DrawScope.drawDetailedSnowflake(
     strokeWidth: Float
 ) {
     val branch = arm * 0.36f
+    val branchColor = color.copy(alpha = color.alpha * 0.85f)
+    val branchStroke = strokeWidth * 0.78f
     for (k in 0..5) {
         val a = ((k * 60f + rotationDeg) * PI / 180.0).toFloat()
         val dx = cos(a) * arm
@@ -1357,35 +1550,43 @@ private fun DrawScope.drawDetailedSnowflake(
             strokeWidth = strokeWidth,
             cap = StrokeCap.Round
         )
-        val base = Offset(center.x + dx * 0.62f, center.y + dy * 0.62f)
-        for (sign in listOf(-1f, 1f)) {
-            val ba = a + sign * (42f * PI / 180.0).toFloat()
-            drawLine(
-                color = color.copy(alpha = color.alpha * 0.85f),
-                start = base,
-                end = Offset(base.x + cos(ba) * branch, base.y + sin(ba) * branch),
-                strokeWidth = strokeWidth * 0.78f,
-                cap = StrokeCap.Round
-            )
-        }
+        val bx = center.x + dx * 0.62f
+        val by = center.y + dy * 0.62f
+        val base = Offset(bx, by)
+        val ba1 = a - (42f * PI / 180.0).toFloat()
+        drawLine(
+            color = branchColor,
+            start = base,
+            end = Offset(bx + cos(ba1) * branch, by + sin(ba1) * branch),
+            strokeWidth = branchStroke,
+            cap = StrokeCap.Round
+        )
+        val ba2 = a + (42f * PI / 180.0).toFloat()
+        drawLine(
+            color = branchColor,
+            start = base,
+            end = Offset(bx + cos(ba2) * branch, by + sin(ba2) * branch),
+            strokeWidth = branchStroke,
+            cap = StrokeCap.Round
+        )
     }
 }
 
 private fun DrawScope.drawMiniFourPointSparkle(
     center: Offset,
     size: Float,
-    color: Color
+    color: Color,
+    path: Path
 ) {
     val inner = size * 0.28f
-    val p = Path().apply {
-        moveTo(center.x, center.y - size)
-        quadraticTo(center.x + inner * 0.4f, center.y - inner * 0.4f, center.x + size, center.y)
-        quadraticTo(center.x + inner * 0.4f, center.y + inner * 0.4f, center.x, center.y + size)
-        quadraticTo(center.x - inner * 0.4f, center.y + inner * 0.4f, center.x - size, center.y)
-        quadraticTo(center.x - inner * 0.4f, center.y - inner * 0.4f, center.x, center.y - size)
-        close()
-    }
-    drawPath(path = p, color = color)
+    path.rewind()
+    path.moveTo(center.x, center.y - size)
+    path.quadraticTo(center.x + inner * 0.4f, center.y - inner * 0.4f, center.x + size, center.y)
+    path.quadraticTo(center.x + inner * 0.4f, center.y + inner * 0.4f, center.x, center.y + size)
+    path.quadraticTo(center.x - inner * 0.4f, center.y + inner * 0.4f, center.x - size, center.y)
+    path.quadraticTo(center.x - inner * 0.4f, center.y - inner * 0.4f, center.x, center.y - size)
+    path.close()
+    drawPath(path = path, color = color)
 }
 
 private fun DrawScope.drawMorphCrownDecor(
@@ -1394,22 +1595,21 @@ private fun DrawScope.drawMorphCrownDecor(
     palette: AuroraPalette,
     shapeMode: Int,
     morph: Float,
-    phase: Float
+    phase: Float,
+    sparklePath: Path
 ) {
     val m = morph.coerceIn(0f, 1f)
     when (shapeMode) {
         1 -> {
-
-            val flakes = listOf(
-                Triple(Offset(-0.18f, -1.24f), 0.145f, 1f),
-                Triple(Offset(0.04f, -1.44f), 0.095f, -1.3f),
-                Triple(Offset(0.22f, -1.20f), 0.115f, 0.85f)
-            )
-            flakes.forEachIndexed { idx, (rel, scale, spinDir) ->
+            for (idx in 0..2) {
+                val relX = when (idx) { 0 -> -0.18f; 1 -> 0.04f; else -> 0.22f }
+                val relY = when (idx) { 0 -> -1.24f; 1 -> -1.44f; else -> -1.20f }
+                val scale = when (idx) { 0 -> 0.145f; 1 -> 0.095f; else -> 0.115f }
+                val spinDir = when (idx) { 0 -> 1f; 1 -> -1.3f; else -> 0.85f }
                 val floatY = sin((phase * 0.06f + idx * 1.4f)) * radius * 0.035f
                 val pos = Offset(
-                    center.x + rel.x * radius,
-                    center.y + rel.y * radius * (0.86f + 0.14f * m) + floatY
+                    center.x + relX * radius,
+                    center.y + relY * radius * (0.86f + 0.14f * m) + floatY
                 )
                 drawDetailedSnowflake(
                     center = pos,
@@ -1421,15 +1621,13 @@ private fun DrawScope.drawMorphCrownDecor(
             }
         }
         2 -> {
-
             val s1 = Offset(center.x - radius * 0.82f, center.y - radius * 0.82f)
             val s2 = Offset(center.x + radius * 0.88f, center.y - radius * 0.72f)
             val twinkle = 0.75f + 0.25f * sin(phase * 0.12f)
-            drawMiniFourPointSparkle(s1, radius * 0.16f * m * twinkle, palette.accentGlow.copy(alpha = 0.92f * m))
-            drawMiniFourPointSparkle(s2, radius * 0.11f * m * (1.5f - twinkle * 0.5f), Color.White.copy(alpha = 0.88f * m))
+            drawMiniFourPointSparkle(s1, radius * 0.16f * m * twinkle, palette.accentGlow.copy(alpha = 0.92f * m), sparklePath)
+            drawMiniFourPointSparkle(s2, radius * 0.11f * m * (1.5f - twinkle * 0.5f), Color.White.copy(alpha = 0.88f * m), sparklePath)
         }
         3 -> {
-
             val floatA = sin(phase * 0.05f) * radius * 0.03f
             val p1 = Offset(center.x - radius * 0.92f, center.y - radius * 0.86f + floatA)
             val p2 = Offset(center.x + radius * 0.94f, center.y - radius * 0.78f - floatA)
@@ -1441,8 +1639,21 @@ private fun DrawScope.drawMorphCrownDecor(
             drawMiniFourPointSparkle(
                 center = p2,
                 size = radius * 0.105f * m,
-                color = Color.White.copy(alpha = 0.82f * m)
+                color = Color.White.copy(alpha = 0.82f * m),
+                path = sparklePath
             )
+        }
+        4 -> {
+            val floatA = sin(phase * 0.08f) * radius * 0.04f
+            val p1 = Offset(center.x - radius * 0.78f, center.y - radius * 0.94f + floatA)
+            val p2 = Offset(center.x + radius * 0.82f, center.y - radius * 0.90f - floatA)
+            drawMiniFourPointSparkle(p1, radius * 0.11f * m, Color.White.copy(alpha = 0.85f * m), sparklePath)
+            drawMiniFourPointSparkle(p2, radius * 0.135f * m, palette.accentGlow.copy(alpha = 0.90f * m), sparklePath)
+        }
+        else -> {
+            val floatB = cos(phase * 0.07f) * radius * 0.035f
+            val p1 = Offset(center.x, center.y - radius * 1.18f + floatB)
+            drawMiniFourPointSparkle(p1, radius * 0.125f * m, palette.accentGlow.copy(alpha = 0.88f * m), sparklePath)
         }
     }
 }
@@ -1455,9 +1666,10 @@ private fun DrawScope.drawSnowflakeBurst(
     palette: AuroraPalette
 ) {
     val p = progress.coerceIn(0f, 1f)
-    flakes.forEachIndexed { idx, flake ->
+    for (idx in flakes.indices) {
+        val flake = flakes[idx]
         val localP = ((p - flake.delayFraction) / (1f - flake.delayFraction)).coerceIn(0f, 1f)
-        if (localP <= 0.001f) return@forEachIndexed
+        if (localP <= 0.001f) continue
         val fade = when {
             localP < 0.22f -> localP / 0.22f
             else -> (1f - (localP - 0.22f) / 0.78f).coerceIn(0f, 1f)
@@ -1484,12 +1696,15 @@ private fun DrawScope.drawMascotSphere(
     radius: Float,
     palette: AuroraPalette,
     glassOpacity: Float,
+    liquidGlass: Boolean = true,
+    breathe: Float = 0f,
     orbGlow: Color,
     celebrate: Float,
     connectedness: Float,
-    shapeMode: Int = 0,
     shapeMorph: Float = 0f,
-    shapePath: Path = Path()
+    unitShapeCoords: FloatArray? = null,
+    shapePath: Path = Path(),
+    innerShapePath: Path = Path()
 ) {
     val bounce = 1f + celebrate * 0.045f
     val r = radius * bounce
@@ -1498,7 +1713,7 @@ private fun DrawScope.drawMascotSphere(
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                lerp(Color.Black.copy(alpha = 0.30f), palette.accent.copy(alpha = 0.36f), conn),
+                lerp(Color.Black.copy(alpha = 0.30f), palette.accent.copy(alpha = 0.38f), conn),
                 Color.Transparent
             ),
             center = Offset(center.x, center.y + r * 0.62f),
@@ -1514,30 +1729,86 @@ private fun DrawScope.drawMascotSphere(
         0.34f to lerp(palette.surface.copy(alpha = 0.92f), orbGlow, conn),
         0.72f to lerp(palette.surface.copy(alpha = 0.96f), palette.accent, conn),
         1f to lerp(palette.backgroundTop, palette.accentDeep, conn),
-        center = Offset(center.x - r * (0.32f + 0.02f * conn), center.y - r * 0.40f),
+        center = Offset(center.x - r * (0.30f + 0.02f * conn), center.y - r * 0.38f),
         radius = r * 1.88f
     )
 
-    buildMascotShapePath(shapePath, center, r, shapeMode, shapeMorph)
+    applyMascotShapePath(shapePath, center, r, shapeMorph, unitShapeCoords)
     drawPath(path = shapePath, brush = body)
+
+    // Strictly clip all internal glass highlights, bounce light & bevel rim to the exact morphed silhouette
+    clipPath(shapePath) {
+        // Soft upper-left volumetric glass sheen
+        val glossAlpha = if (liquidGlass) 0.38f else 0.20f
+        val glossCenter = Offset(center.x - r * 0.34f, center.y - r * 0.40f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = glossAlpha),
+                    Color.White.copy(alpha = glossAlpha * 0.28f),
+                    Color.Transparent
+                ),
+                center = glossCenter,
+                radius = r * (0.68f + 0.04f * breathe)
+            ),
+            center = glossCenter,
+            radius = r * (0.68f + 0.04f * breathe)
+        )
+
+        // Subtle bottom-right bounce glow for 3D glass depth
+        val bounceCenter = Offset(center.x + r * 0.32f, center.y + r * 0.56f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    palette.accentGlow.copy(alpha = 0.10f + 0.20f * conn),
+                    Color.Transparent
+                ),
+                center = bounceCenter,
+                radius = r * 0.72f
+            ),
+            center = bounceCenter,
+            radius = r * 0.72f
+        )
+
+        // Shape-conforming inner specular bevel rim (adapts smoothly to circle, star, sparkle, flower, etc.)
+        applyMascotShapePath(innerShapePath, center, r * 0.915f, shapeMorph, unitShapeCoords)
+        drawPath(
+            path = innerShapePath,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (liquidGlass) 0.36f else 0.20f),
+                    Color.White.copy(alpha = if (liquidGlass) 0.12f else 0.06f),
+                    Color.Transparent,
+                    palette.accentGlow.copy(alpha = 0.10f * conn)
+                ),
+                start = Offset(center.x - r * 0.85f, center.y - r * 0.95f),
+                end = Offset(center.x + r * 0.65f, center.y + r * 0.85f)
+            ),
+            style = Stroke(width = (r * 0.065f).coerceAtLeast(1.8.dp.toPx()), join = StrokeJoin.Round)
+        )
+    }
+
+    // Crisp outer glass rim following the exact morphed contour
     drawPath(
         path = shapePath,
-        color = lerp(
-            palette.glassBorder.copy(alpha = 0.62f),
-            Color.White.copy(alpha = 0.44f),
-            conn
+        brush = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = lerpFloat(0.42f, 0.62f, conn)),
+                lerp(
+                    palette.glassBorder.copy(alpha = 0.56f),
+                    palette.accentGlow.copy(alpha = 0.52f),
+                    conn
+                ),
+                lerp(
+                    palette.glassBorder.copy(alpha = 0.26f),
+                    Color.White.copy(alpha = 0.28f),
+                    conn
+                )
+            ),
+            start = Offset(center.x - r, center.y - r),
+            end = Offset(center.x + r, center.y + r)
         ),
-        style = Stroke(width = 1.8.dp.toPx(), join = StrokeJoin.Round)
-    )
-
-    drawArc(
-        color = Color.White.copy(alpha = 0.32f),
-        startAngle = 202f,
-        sweepAngle = 76f,
-        useCenter = false,
-        topLeft = Offset(center.x - r * 0.72f, center.y - r * 0.78f),
-        size = Size(r * 1.44f, r * 1.44f),
-        style = Stroke(width = (r * 0.10f), cap = StrokeCap.Round)
+        style = Stroke(width = 1.9.dp.toPx(), join = StrokeJoin.Round)
     )
 }
 
@@ -1553,9 +1824,12 @@ private fun DrawScope.drawSurfikFace(
     lookY: Float,
     blink: Float,
     winkSide: Int,
+    winkProgress: Float = 0f,
     squint: Float = 0f,
     blushBoost: Float = 0f,
-    celebrate: Float
+    celebrate: Float,
+    eyeArcPath: Path = Path(),
+    mouthPath: Path = Path()
 ) {
     val unit = radius
     val conn = connectedness.coerceIn(0f, 1f)
@@ -1587,29 +1861,28 @@ private fun DrawScope.drawSurfikFace(
     val lookShiftY = lookY * unit * 0.032f
     val eyePulse = 1f + celebrate * 0.03f
 
-    listOf(-1, 1).forEach { side ->
+    for (sideIdx in 0..1) {
+        val side = if (sideIdx == 0) -1 else 1
         val c = Offset(
             center.x + side * eyeOffsetX + lookShiftX,
             faceY - unit * 0.02f + lookShiftY
         )
         if (sq > 0.35f) {
-
             val arcW = eyeWidth * 1.15f
             val arcH = eyeWidth * 0.72f * sq
-            val p = Path().apply {
-                moveTo(c.x - arcW * 0.6f, c.y + arcH * 0.25f)
-                quadraticTo(c.x, c.y - arcH * 1.1f, c.x + arcW * 0.6f, c.y + arcH * 0.25f)
-            }
+            eyeArcPath.rewind()
+            eyeArcPath.moveTo(c.x - arcW * 0.6f, c.y + arcH * 0.25f)
+            eyeArcPath.quadraticTo(c.x, c.y - arcH * 1.1f, c.x + arcW * 0.6f, c.y + arcH * 0.25f)
             drawPath(
-                path = p,
+                path = eyeArcPath,
                 color = eyeColor,
                 style = Stroke(width = unit * 0.052f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         } else {
-            val isWinking = winkSide == side
-            val hScale = if (isWinking) 0.14f else blinkScale
+            val winkFactor = if (winkSide == side) winkProgress.coerceIn(0f, 1f) else 0f
+            val hScale = lerpFloat(blinkScale, 0.12f, winkFactor).coerceIn(0.06f, 1f)
             val h = eyeHeight * hScale * eyePulse
-            val w = eyeWidth * (1f + (1f - blinkScale) * 0.22f) * eyePulse
+            val w = eyeWidth * (1f + (1f - hScale) * 0.22f) * eyePulse
 
             drawRoundRect(
                 brush = Brush.verticalGradient(
@@ -1625,19 +1898,27 @@ private fun DrawScope.drawSurfikFace(
                 cornerRadius = CornerRadius(w / 2f, w / 2f)
             )
             if (hScale > 0.35f) {
+                // Primary upper-left glossy catchlight
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.92f),
-                    radius = w * 0.15f,
-                    center = Offset(c.x - w * 0.12f, c.y - h * 0.24f)
+                    color = Color.White.copy(alpha = 0.94f),
+                    radius = w * 0.16f,
+                    center = Offset(c.x - w * 0.13f + lookX * w * 0.06f, c.y - h * 0.24f + lookY * h * 0.04f)
+                )
+                // Delicate secondary lower-right rim catchlight
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.45f),
+                    radius = w * 0.08f,
+                    center = Offset(c.x + w * 0.15f, c.y + h * 0.22f)
                 )
             }
         }
     }
 
-    val blushAlpha = (lerpFloat(0.20f, 0.42f, conn) + 0.36f * blushBoost.coerceIn(0f, 1f)).coerceAtMost(0.85f)
+    val blushAlpha = (lerpFloat(0.20f, 0.44f, conn) + 0.36f * blushBoost.coerceIn(0f, 1f)).coerceAtMost(0.85f)
     val blushColor = lerp(palette.accentGlow, Color(0xFFFF9EC4), 0.65f + 0.25f * blushBoost.coerceIn(0f, 1f))
-    val blushR = unit * (0.095f + 0.032f * blushBoost.coerceIn(0f, 1f))
-    listOf(-1, 1).forEach { side ->
+    val blushR = unit * (0.098f + 0.034f * blushBoost.coerceIn(0f, 1f))
+    for (sideIdx in 0..1) {
+        val side = if (sideIdx == 0) -1 else 1
         val bc = Offset(center.x + side * unit * 0.32f, faceY + unit * 0.135f)
         drawCircle(
             brush = Brush.radialGradient(
@@ -1651,38 +1932,50 @@ private fun DrawScope.drawSurfikFace(
     }
 
     val mouthY = faceY + unit * 0.19f
-    val halfW = unit * (0.105f + 0.025f * conn)
-    val hump = unit * (0.042f + 0.020f * conn)
-    val smilePath = Path().apply {
-        moveTo(center.x - halfW, mouthY)
-        cubicTo(
+    if (connc > 0.45f && !isConnected) {
+        // Curious expectant little 'o' mouth while connecting
+        val oScale = ((connc - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        val ow = unit * (0.062f + 0.014f * sin(breathe * 3.1f)) * oScale
+        val oh = unit * (0.072f + 0.012f * cos(breathe * 3.1f)) * oScale
+        drawOval(
+            color = eyeColor.copy(alpha = 0.85f * oScale),
+            topLeft = Offset(center.x - ow / 2f, mouthY - oh * 0.35f),
+            size = Size(ow, oh),
+            style = Stroke(width = unit * 0.028f)
+        )
+    } else {
+        val halfW = unit * (0.105f + 0.026f * conn + 0.012f * celebrate)
+        val hump = unit * (0.042f + 0.022f * conn + 0.010f * celebrate)
+        mouthPath.rewind()
+        mouthPath.moveTo(center.x - halfW, mouthY)
+        mouthPath.cubicTo(
             center.x - halfW * 0.62f, mouthY + hump,
             center.x - halfW * 0.32f, mouthY + hump,
             center.x, mouthY
         )
-        cubicTo(
+        mouthPath.cubicTo(
             center.x + halfW * 0.32f, mouthY + hump,
             center.x + halfW * 0.62f, mouthY + hump,
             center.x + halfW, mouthY
         )
+        drawPath(
+            path = mouthPath,
+            color = eyeColor.copy(alpha = 0.88f),
+            style = Stroke(width = unit * 0.030f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
-    drawPath(
-        path = smilePath,
-        color = eyeColor.copy(alpha = 0.88f),
-        style = Stroke(width = unit * 0.030f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    )
 
     if (connc > 0.01f && !isConnected) {
-        val ringR = unit * 0.44f
+        val ringR = unit * 0.46f
         rotate(breathe * 180f, pivot = center) {
             drawArc(
-                color = palette.accentGlow.copy(alpha = 0.65f * connc),
+                color = palette.accentGlow.copy(alpha = 0.58f * connc),
                 startAngle = 0f,
-                sweepAngle = 220f,
+                sweepAngle = 210f,
                 useCenter = false,
                 topLeft = Offset(center.x - ringR, faceY - ringR),
                 size = Size(ringR * 2f, ringR * 2f),
-                style = Stroke(width = unit * 0.04f, cap = StrokeCap.Round)
+                style = Stroke(width = unit * 0.036f, cap = StrokeCap.Round)
             )
         }
     }
@@ -1790,14 +2083,14 @@ fun SurfMascotFace(
         label = "miniRing"
     )
 
-    val blinkState = remember { mutableFloatStateOf(1f) }
+    val blinkAnim = remember { Animatable(1f) }
     LaunchedEffect(isConnected) {
         val rng = Random(System.nanoTime())
         while (true) {
             delay(2800L + rng.nextLong(0, 3200))
-            blinkState.floatValue = 0.06f
-            delay(95)
-            blinkState.floatValue = 1f
+            blinkAnim.animateTo(0.06f, tween(65, easing = FastOutSlowInEasing))
+            delay(25)
+            blinkAnim.animateTo(1f, tween(95, easing = FastOutSlowInEasing))
         }
     }
 
@@ -1811,11 +2104,15 @@ fun SurfMascotFace(
         animationSpec = tween(640, easing = FastOutSlowInEasing),
         label = "miniGlow"
     )
+    val miniShapePath = remember { Path() }
+    val miniInnerPath = remember { Path() }
+    val miniEyePath = remember { Path() }
+    val miniMouthPath = remember { Path() }
 
     Canvas(modifier = modifier.size(size)) {
         val breathe = breatheState.value
         val ring = ringState.value
-        val blink = blinkState.floatValue
+        val blink = blinkAnim.value
         val connectedness = connectednessState.value
         val glow = glowState.value
 
@@ -1842,9 +2139,13 @@ fun SurfMascotFace(
             radius = radius,
             palette = palette,
             glassOpacity = config.glassOpacity,
+            liquidGlass = config.liquidGlass,
+            breathe = breathe,
             orbGlow = glow,
             celebrate = 0f,
-            connectedness = connectedness
+            connectedness = connectedness,
+            shapePath = miniShapePath,
+            innerShapePath = miniInnerPath
         )
 
         drawSurfikFace(
@@ -1859,7 +2160,9 @@ fun SurfMascotFace(
             lookY = 0.06f,
             blink = blink,
             winkSide = 0,
-            celebrate = 0f
+            celebrate = 0f,
+            eyeArcPath = miniEyePath,
+            mouthPath = miniMouthPath
         )
 
         val ringRadius = radius + 2.4.dp.toPx()

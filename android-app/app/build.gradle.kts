@@ -21,8 +21,8 @@ android {
         applicationId = "com.aurora.proxy"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

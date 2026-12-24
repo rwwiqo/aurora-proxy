@@ -274,7 +274,7 @@ fun main(args: Array<String>) {
             if (isConnected) {
                 Item(if (isRu) "Переподключить (Reconnect)" else "Reconnect") {
                     trayScope.launch(Dispatchers.IO) {
-                        AuroraVpnService.stop()
+                        AuroraVpnService.stopBlocking()
                         VpnManager.connect(context)
                     }
                 }
@@ -308,7 +308,7 @@ fun main(args: Array<String>) {
             }
             Item(if (isRu) "Выход" else "Quit") {
                 com.aurora.proxy.media.AuroraMediaController.shutdown()
-                AuroraVpnService.stop()
+                AuroraVpnService.stopBlocking()
                 exitApplication()
             }
         }

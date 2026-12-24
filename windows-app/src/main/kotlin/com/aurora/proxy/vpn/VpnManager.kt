@@ -68,6 +68,7 @@ object VpnManager {
             AuroraVpnService.appendLog("Generated config for ${profile.optString("name")}: ${configJson.take(240)}...")
 
             AuroraVpnService.clearError()
+            AuroraVpnService.onSessionStarted(context)
             AuroraVpnService.start(
                 configJson = configJson,
                 serverName = profile.optString("name"),
@@ -194,8 +195,9 @@ object VpnManager {
         }
 
         val root = JSONObject().apply {
+            val protectionEnabled = protection.blockAds || protection.blockMalware
             put("log", JSONObject().apply {
-                put("level", "info")
+                put("level", if (protectionEnabled) "debug" else "info")
                 put("timestamp", true)
             })
 

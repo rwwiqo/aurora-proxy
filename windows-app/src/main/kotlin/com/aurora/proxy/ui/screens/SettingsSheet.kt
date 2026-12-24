@@ -160,7 +160,8 @@ fun SettingsSheet(
     onVisualConfigChange: (AuroraVisualConfig) -> Unit,
     onNetworkFlagsChange: (NetworkToggleFlags) -> Unit,
     onDismiss: () -> Unit,
-    initialPage: Int = 0
+    initialPage: Int = 0,
+    onProtectionChanged: (ProtectionConfig) -> Unit = {}
 ) {
     val palette = LocalAuroraPalette.current
     val context = LocalContext.current
@@ -187,6 +188,7 @@ fun SettingsSheet(
     fun updateProtection(updated: ProtectionConfig) {
         protectionConfig = updated
         NetworkRouting.saveProtection(context, updated)
+        onProtectionChanged(updated)
     }
 
     val sheetAlpha = (0.76f + 0.22f * visualConfig.glassOpacity).coerceIn(0.78f, 0.98f)
@@ -585,6 +587,9 @@ private fun SettingsMainPage(
         }
 
         SettingsLabel(strings.sectionProtection)
+        val blockedSession by com.aurora.proxy.vpn.AuroraVpnService.blockedSessionFlow.collectAsState()
+        val blockedTotal by com.aurora.proxy.vpn.AuroraVpnService.blockedTotalFlow.collectAsState()
+        val protectionOn = protectionConfig.blockAds || protectionConfig.blockMalware
         LiquidGlassCard(shape = RoundedCornerShape(24.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 SettingsSwitchRow(
@@ -604,6 +609,35 @@ private fun SettingsMainPage(
                         onProtectionChange(protectionConfig.copy(blockMalware = it))
                     }
                 )
+                if (protectionOn || blockedTotal > 0L) {
+                    SettingsDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (protectionOn) palette.accentGlow else palette.textSecondary.copy(alpha = 0.55f)
+                                )
+                        )
+                        Text(
+                            text = when {
+                                blockedSession > 0L -> strings.blockedStats(blockedSession, blockedTotal)
+                                protectionOn && blockedTotal > 0L -> strings.blockedStats(0L, blockedTotal)
+                                protectionOn -> strings.blockedActiveZero
+                                else -> strings.blockedTotalOnly(blockedTotal)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (protectionOn) palette.accentGlow else palette.textSecondary
+                        )
+                    }
+                }
             }
         }
         Text(
@@ -649,20 +683,6 @@ private fun SettingsMainPage(
                         color = palette.accentGlow
                     )
                 }
-                SettingsDivider()
-                SystemActionRow(
-                    title = strings.notifSettingsTitle,
-                    subtitle = strings.notifSettingsSub,
-                    action = strings.open,
-                    onClick = { openNotificationSettings(context) }
-                )
-                SettingsDivider()
-                SystemActionRow(
-                    title = strings.backgroundTitle,
-                    subtitle = strings.backgroundSub,
-                    action = strings.open,
-                    onClick = { openAppDetails(context) }
-                )
             }
         }
 
@@ -1439,55 +1459,6 @@ private fun SettingsSwitchRow(
             onCheckedChange = onCheckedChange
         )
     }
-}
-
-@Composable
-private fun SystemActionRow(
-    title: String,
-    subtitle: String,
-    action: String,
-    onClick: () -> Unit
-) {
-    val palette = LocalAuroraPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textSecondary
-            )
-        }
-        Text(
-            text = "$action ›",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = palette.accentGlow
-        )
-    }
-}
-
-private fun openNotificationSettings(@Suppress("UNUSED_PARAMETER") context: Context) {
-    DesktopPlatform.openUrl(DesktopPlatform.dataDir.toURI().toString())
-}
-
-private fun openAppDetails(@Suppress("UNUSED_PARAMETER") context: Context) {
-    DesktopPlatform.openUrl(DesktopPlatform.dataDir.toURI().toString())
 }
 
 @Composable

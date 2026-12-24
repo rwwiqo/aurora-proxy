@@ -122,8 +122,34 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         private val _recentLogsFlow = MutableStateFlow<List<String>>(emptyList())
         val recentLogsFlow: StateFlow<List<String>> = _recentLogsFlow.asStateFlow()
 
+        private val _blockedSessionFlow = MutableStateFlow(0L)
+        val blockedSessionFlow: StateFlow<Long> = _blockedSessionFlow.asStateFlow()
+
+        private val _blockedTotalFlow = MutableStateFlow(0L)
+        val blockedTotalFlow: StateFlow<Long> = _blockedTotalFlow.asStateFlow()
+
+        @Volatile
+        private var blockedAppContext: Context? = null
+
+        @Volatile
+        private var blockedInitialized: Boolean = false
+
         @Volatile
         private var isLibboxSetup: Boolean = false
+
+        fun initBlockedCounter(context: Context) {
+            val appCtx = context.applicationContext
+            blockedAppContext = appCtx
+            if (!blockedInitialized) {
+                blockedInitialized = true
+                _blockedTotalFlow.value = com.aurora.proxy.data.NetworkRouting.loadBlockedTotal(appCtx)
+            }
+        }
+
+        fun onSessionStarted(context: Context) {
+            initBlockedCounter(context)
+            _blockedSessionFlow.value = 0L
+        }
 
         fun clearError() {
             _lastErrorFlow.value = null
@@ -132,6 +158,22 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         fun appendLog(line: String) {
             val clean = line.trim()
             if (clean.isEmpty()) return
+            if (clean.contains("=> reject", ignoreCase = true) ||
+                clean.contains("dns: rejected", ignoreCase = true)
+            ) {
+                _blockedSessionFlow.update { it + 1L }
+                var nextTotal = 0L
+                _blockedTotalFlow.update {
+                    nextTotal = it + 1L
+                    nextTotal
+                }
+                blockedAppContext?.let { ctx ->
+                    com.aurora.proxy.data.NetworkRouting.saveBlockedTotal(ctx, nextTotal)
+                }
+            }
+            if (clean.contains(" DEBUG ") || clean.startsWith("DEBUG")) {
+                return
+            }
             _recentLogsFlow.update { (it + clean).takeLast(MAX_LOG_LINES) }
         }
 

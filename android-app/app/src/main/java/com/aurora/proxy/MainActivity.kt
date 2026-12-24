@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
 
         val initialVisualConfig = AuroraVisualConfig.load(this)
         applyWindowThemeBackground(initialVisualConfig.themeId)
+        enableHighRefreshRate()
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -265,6 +266,29 @@ class MainActivity : ComponentActivity() {
         val bgArgb = AuroraPalettes.byId(themeId).backgroundTop.toArgb()
         window.setBackgroundDrawable(bgArgb.toDrawable())
         window.decorView.setBackgroundColor(bgArgb)
+    }
+
+    private fun enableHighRefreshRate() {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val activeMode = currentDisplay.mode ?: return
+            val bestMode = currentDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == activeMode.physicalWidth &&
+                        it.physicalHeight == activeMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+            if (bestMode.refreshRate > activeMode.refreshRate + 1f) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

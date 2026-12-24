@@ -6,7 +6,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -99,9 +104,11 @@ import com.aurora.proxy.media.AuroraMediaController
 import com.aurora.proxy.ui.components.AuroraAmbientBackground
 import com.aurora.proxy.ui.components.AuroraGlyph
 import com.aurora.proxy.ui.components.AuroraIcon
+import androidx.compose.ui.graphics.drawscope.withTransform
 import com.aurora.proxy.ui.components.ExpandedPlayerOverlay
 import com.aurora.proxy.ui.components.LiquidGlassCard
 import com.aurora.proxy.ui.components.MiniPlayerCard
+import com.aurora.proxy.ui.components.PulsingDot
 import com.aurora.proxy.ui.components.SurfMascotButton
 import com.aurora.proxy.ui.components.SurfMascotFace
 import com.aurora.proxy.ui.theme.AuroraMotion
@@ -228,8 +235,13 @@ fun HomeScreen(
     var networkFlags by remember {
         mutableStateOf(AuroraVisualConfig.getNetworkFlags(context))
     }
+    var protectionConfig by remember {
+        mutableStateOf(com.aurora.proxy.data.NetworkRouting.loadProtection(context))
+    }
 
     val isVpnConnected by AuroraVpnService.isConnectedFlow.collectAsState()
+    val blockedSession by AuroraVpnService.blockedSessionFlow.collectAsState()
+    val blockedTotal by AuroraVpnService.blockedTotalFlow.collectAsState()
     val serviceError by AuroraVpnService.lastErrorFlow.collectAsState()
     val recentLogs by AuroraVpnService.recentLogsFlow.collectAsState()
 
@@ -670,7 +682,8 @@ fun HomeScreen(
                         ThemeStarBadge(
                             size = 40.dp,
                             accent = palette.accent,
-                            accentGlow = palette.accentGlow
+                            accentGlow = palette.accentGlow,
+                            isActive = isVpnConnected || isConnectingLocal
                         )
                         Column {
                             Text(
@@ -683,21 +696,41 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusDotColor)
-                                )
-                                Text(
-                                    text = when {
+                                if (isVpnConnected || isConnectingLocal) {
+                                    PulsingDot(
+                                        color = statusDotColor,
+                                        size = 8.dp
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
+                                }
+                                AnimatedContent(
+                                    targetState = when {
                                         isVpnConnected -> strings.statusProtected
                                         isConnectingLocal -> strings.statusConnecting
                                         else -> strings.statusOffline
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = statusColor
-                                )
+                                    transitionSpec = {
+                                        (fadeIn(AuroraMotion.smoothTween(260)) +
+                                            slideInVertically(AuroraMotion.smoothTween(260)) { it / 2 })
+                                            .togetherWith(
+                                                fadeOut(AuroraMotion.smoothTween(180)) +
+                                                    slideOutVertically(AuroraMotion.smoothTween(180)) { -it / 2 }
+                                            )
+                                    },
+                                    label = "headerStatus"
+                                ) { statusLabel ->
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = statusColor
+                                    )
+                                }
                             }
                         }
                     }
@@ -982,6 +1015,31 @@ fun HomeScreen(
                             )
                         }
                     }
+
+                    val showBlockedBadge = (protectionConfig.blockAds || protectionConfig.blockMalware) &&
+                        (isVpnConnected || blockedTotal > 0L)
+                    AnimatedVisibility(
+                        visible = showBlockedBadge,
+                        enter = fadeIn(AuroraMotion.smoothTween(260)) + expandVertically(AuroraMotion.smoothTween(260)),
+                        exit = fadeOut(AuroraMotion.smoothTween(200)) + shrinkVertically(AuroraMotion.smoothTween(200))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            AuroraIcon(
+                                glyph = AuroraGlyph.Shield,
+                                tint = palette.accentGlow.copy(alpha = 0.82f),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = strings.blockedHomeBadge(blockedSession, blockedTotal),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
                 }
 
                 Spacer(Modifier.weight(1f))
@@ -1091,47 +1149,60 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(
+                            AnimatedContent(
+                                targetState = displayProfile,
+                                transitionSpec = {
+                                    (fadeIn(AuroraMotion.smoothTween(260)) +
+                                        slideInVertically(AuroraMotion.smoothTween(260)) { it / 4 })
+                                        .togetherWith(
+                                            fadeOut(AuroraMotion.smoothTween(180)) +
+                                                slideOutVertically(AuroraMotion.smoothTween(180)) { -it / 4 }
+                                        )
+                                },
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                label = "selectedServerInfo"
+                            ) { activeProfile ->
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = palette.accent.copy(alpha = 0.18f)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = palette.accent.copy(alpha = 0.18f)
+                                        ) {
+                                            Text(
+                                                text = activeProfile.protocol.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = palette.accentGlow,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                         Text(
-                                            text = displayProfile.protocol.uppercase(),
+                                            text = if (isVpnConnected) strings.activeServer else strings.selectedServer,
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = palette.accentGlow,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            color = palette.textSecondary
                                         )
                                     }
                                     Text(
-                                        text = if (isVpnConnected) strings.activeServer else strings.selectedServer,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary
+                                        text = activeProfile.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${activeProfile.host}:${activeProfile.port}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = displayProfile.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${displayProfile.host}:${displayProfile.port}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
 
                             Spacer(Modifier.width(10.dp))
@@ -1642,6 +1713,12 @@ fun HomeScreen(
                 networkFlags = updated
                 AuroraVisualConfig.saveNetworkFlags(context, updated)
             },
+            onProtectionChanged = { updated ->
+                protectionConfig = updated
+                if (isVpnConnected && displayIndex != null) {
+                    requestConnect(displayIndex)
+                }
+            },
             onDismiss = {
                 showSettingsSheet = false
                 settingsInitialPage = 0
@@ -1783,37 +1860,87 @@ private fun parseSnapshot(json: String, strings: com.aurora.proxy.ui.theme.Auror
 private fun ThemeStarBadge(
     size: androidx.compose.ui.unit.Dp,
     accent: Color,
-    accentGlow: Color
+    accentGlow: Color,
+    isActive: Boolean = false
 ) {
+    val infinite = rememberInfiniteTransition(label = "brandStar")
+    val pulseState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(3200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "brandPulse"
+    )
+    val tiltState = infinite.animateFloat(
+        initialValue = -5f,
+        targetValue = 5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(5200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "brandTilt"
+    )
+    val starPath = remember { Path() }
+    val miniStarPath = remember { Path() }
+
     Canvas(modifier = Modifier.size(size)) {
+        val pulse = pulseState.value
+        val tilt = tiltState.value
         val w = this.size.width
         val h = this.size.height
         val cx = w / 2f
         val cy = h / 2f
-        val outer = this.size.minDimension * 0.44f
+        val outer = this.size.minDimension * (0.43f + 0.03f * pulse)
         val inner = outer * 0.34f
 
+        val haloAlpha = (if (isActive) 0.36f else 0.24f) + 0.14f * pulse
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = 0.28f), Color.Transparent),
+                colors = listOf(accent.copy(alpha = haloAlpha), Color.Transparent),
                 center = Offset(cx, cy),
-                radius = outer * 1.25f
+                radius = outer * (1.28f + 0.14f * pulse)
             ),
-            radius = outer * 1.25f,
+            radius = outer * (1.28f + 0.14f * pulse),
             center = Offset(cx, cy)
         )
 
-        val star = Path().apply {
-            moveTo(cx, cy - outer)
-            quadraticTo(cx + inner * 0.35f, cy - inner * 0.35f, cx + outer, cy)
-            quadraticTo(cx + inner * 0.35f, cy + inner * 0.35f, cx, cy + outer)
-            quadraticTo(cx - inner * 0.35f, cy + inner * 0.35f, cx - outer, cy)
-            quadraticTo(cx - inner * 0.35f, cy - inner * 0.35f, cx, cy - outer)
-            close()
+        withTransform({
+            rotate(tilt, pivot = Offset(cx, cy))
+        }) {
+            starPath.rewind()
+            starPath.moveTo(cx, cy - outer)
+            starPath.quadraticTo(cx + inner * 0.35f, cy - inner * 0.35f, cx + outer, cy)
+            starPath.quadraticTo(cx + inner * 0.35f, cy + inner * 0.35f, cx, cy + outer)
+            starPath.quadraticTo(cx - inner * 0.35f, cy + inner * 0.35f, cx - outer, cy)
+            starPath.quadraticTo(cx - inner * 0.35f, cy - inner * 0.35f, cx, cy - outer)
+            starPath.close()
+            drawPath(
+                path = starPath,
+                brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.92f), accentGlow, accent))
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.50f + 0.30f * pulse),
+                radius = outer * 0.14f,
+                center = Offset(cx, cy)
+            )
         }
+
+        val sx = cx + outer * 0.72f
+        val sy = cy - outer * 0.68f
+        val sr = outer * (0.14f + 0.08f * (1f - pulse))
+        val si = sr * 0.30f
+        miniStarPath.rewind()
+        miniStarPath.moveTo(sx, sy - sr)
+        miniStarPath.quadraticTo(sx + si * 0.4f, sy - si * 0.4f, sx + sr, sy)
+        miniStarPath.quadraticTo(sx + si * 0.4f, sy + si * 0.4f, sx, sy + sr)
+        miniStarPath.quadraticTo(sx - si * 0.4f, sy + si * 0.4f, sx - sr, sy)
+        miniStarPath.quadraticTo(sx - si * 0.4f, sy - si * 0.4f, sx, sy - sr)
+        miniStarPath.close()
         drawPath(
-            path = star,
-            brush = Brush.linearGradient(listOf(accentGlow, accent))
+            path = miniStarPath,
+            color = accentGlow.copy(alpha = 0.45f + 0.45f * (1f - pulse))
         )
     }
 }

@@ -218,10 +218,16 @@ fun AboutPage(
                         .clip(RoundedCornerShape(999.dp))
                         .background(palette.accent.copy(alpha = 0.16f))
                         .border(1.dp, palette.accentGlow.copy(alpha = 0.42f), RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (config.hapticsEnabled) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            DesktopPlatform.openUrl(AppUpdateConfig.RELEASES_URL)
+                        }
                         .padding(horizontal = 14.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "v${updateState.currentVersionName}",
+                        text = "v${updateState.currentVersionName} ↗",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.accentGlow

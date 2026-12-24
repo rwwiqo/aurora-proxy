@@ -15,7 +15,9 @@ import java.net.Socket
 import java.net.URI
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 object AuroraVpnService {
     private const val MAX_LOG_LINES = 60
@@ -36,6 +38,22 @@ object AuroraVpnService {
     private val _activeServerNameFlow = MutableStateFlow<String?>(null)
     val activeServerNameFlow: StateFlow<String?> = _activeServerNameFlow.asStateFlow()
 
+    private val _blockedSessionFlow = MutableStateFlow(0L)
+    val blockedSessionFlow: StateFlow<Long> = _blockedSessionFlow.asStateFlow()
+
+    private val _blockedTotalFlow = MutableStateFlow(
+        com.aurora.proxy.data.NetworkRouting.loadBlockedTotal()
+    )
+    val blockedTotalFlow: StateFlow<Long> = _blockedTotalFlow.asStateFlow()
+
+    fun initBlockedCounter(@Suppress("UNUSED_PARAMETER") context: com.aurora.proxy.platform.DesktopContext = com.aurora.proxy.platform.DesktopContext.instance) {
+        // Already loaded eagerly from AppPrefs on desktop
+    }
+
+    fun onSessionStarted(@Suppress("UNUSED_PARAMETER") context: com.aurora.proxy.platform.DesktopContext = com.aurora.proxy.platform.DesktopContext.instance) {
+        _blockedSessionFlow.value = 0L
+    }
+
     @Volatile
     private var singBoxProcess: Process? = null
 
@@ -43,6 +61,13 @@ object AuroraVpnService {
     private var activePort: Int = VpnManager.LOCAL_PROXY_PORT
 
     private val lock = Any()
+    private val sessionGeneration = AtomicLong(0L)
+    private val stopExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "aurora-vpn-stop").apply { isDaemon = true }
+    }
+    private val proxyNotifyExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "aurora-proxy-notify").apply { isDaemon = true }
+    }
     private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     private val ansiRegex = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
 
@@ -60,7 +85,22 @@ object AuroraVpnService {
     }
 
     fun appendLog(message: String) {
-        val clean = ansiRegex.replace(message, "")
+        val clean = ansiRegex.replace(message, "").trim()
+        if (clean.isEmpty()) return
+        if (clean.contains("=> reject", ignoreCase = true) ||
+            clean.contains("dns: rejected", ignoreCase = true)
+        ) {
+            _blockedSessionFlow.update { it + 1L }
+            var nextTotal = 0L
+            _blockedTotalFlow.update {
+                nextTotal = it + 1L
+                nextTotal
+            }
+            com.aurora.proxy.data.NetworkRouting.saveBlockedTotal(total = nextTotal)
+        }
+        if (clean.contains(" DEBUG ") || clean.startsWith("DEBUG")) {
+            return
+        }
         val line = "[${LocalTime.now().format(timeFmt)}] $clean"
         _recentLogsFlow.update { (it + line).takeLast(MAX_LOG_LINES) }
     }
@@ -77,6 +117,7 @@ object AuroraVpnService {
         serverProtocol: String,
         localPort: Int = VpnManager.LOCAL_PROXY_PORT,
     ): Result<Unit> {
+        sessionGeneration.incrementAndGet()
         synchronized(lock) {
             val hadPrevious = isConnected || singBoxProcess != null
             stopInternal(notifyProxy = false)
@@ -198,8 +239,23 @@ object AuroraVpnService {
     }
 
     fun stop() {
+        val targetGen = sessionGeneration.incrementAndGet()
+        isConnected = false
+        _isConnectedFlow.value = false
+        stopExecutor.execute {
+            synchronized(lock) {
+                if (sessionGeneration.get() != targetGen) return@synchronized
+                stopInternal(notifyProxy = true)
+            }
+        }
+    }
+
+    fun stopBlocking() {
+        sessionGeneration.incrementAndGet()
+        isConnected = false
+        _isConnectedFlow.value = false
         synchronized(lock) {
-            stopInternal()
+            stopInternal(notifyProxy = true)
         }
     }
 
@@ -213,9 +269,9 @@ object AuroraVpnService {
         if (proc != null) {
             runCatching {
                 proc.destroy()
-                if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                if (!proc.waitFor(400, TimeUnit.MILLISECONDS)) {
                     proc.destroyForcibly()
-                    proc.waitFor(500, TimeUnit.MILLISECONDS)
+                    proc.waitFor(300, TimeUnit.MILLISECONDS)
                 }
             }
             appendLog("Disconnected")
@@ -337,21 +393,23 @@ object AuroraVpnService {
     }
 
     private fun notifyWindowsProxyChanged() {
-        runCatching {
-            val script = """
-                Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinInet { [DllImport("wininet.dll", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength); }';
-                [WinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null;
-                [WinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
-            """.trimIndent().replace("\n", " ")
-            ProcessBuilder(
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script
-            ).start().waitFor(3, TimeUnit.SECONDS)
+        proxyNotifyExecutor.execute {
+            runCatching {
+                val script = """
+                    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinInet { [DllImport("wininet.dll", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength); }';
+                    [WinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null;
+                    [WinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
+                """.trimIndent().replace("\n", " ")
+                ProcessBuilder(
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    script
+                ).start().waitFor(3, TimeUnit.SECONDS)
+            }
         }
     }
 }

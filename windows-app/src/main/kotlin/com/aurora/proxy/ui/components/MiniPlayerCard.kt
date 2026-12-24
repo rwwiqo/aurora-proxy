@@ -32,6 +32,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -632,7 +633,8 @@ private fun CoverBox(
         AnimatedContent(
             targetState = state.coverBitmap,
             transitionSpec = {
-                fadeIn(tween(280)).togetherWith(fadeOut(tween(180)))
+                (fadeIn(tween(300)) + scaleIn(tween(300, easing = AuroraMotion.smooth), initialScale = 0.94f))
+                    .togetherWith(fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 1.03f))
             },
             label = "coverCrossfade"
         ) { bmp ->
@@ -669,6 +671,7 @@ fun ExpandedPlayerOverlay(
     modifier: Modifier = Modifier,
     onSeekBy: (Long) -> Unit = {},
     onVolumeChange: (Float) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER")
     onCycleSleepTimer: () -> Unit = {}
 ) {
     val palette = LocalAuroraPalette.current
@@ -866,7 +869,7 @@ fun ExpandedPlayerOverlay(
 
                         Spacer(Modifier.height(10.dp))
 
-                        // Top header bar: source pill on left, Sleep + Vinyl + Settings + Close on right
+                        // Top header bar: source pill on left, Settings + Close on right
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -899,97 +902,36 @@ fun ExpandedPlayerOverlay(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                // Sleep timer pill
-                                val sleepActive = state.sleepTimerRemainingSec > 0
-                                Box(
+                                // Settings (clean monochrome vector gear blending naturally with theme)
+                                PlayerTransportButton(
+                                    size = 32.dp,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenSettings()
+                                    },
                                     modifier = Modifier
-                                        .height(30.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            if (sleepActive) palette.accent.copy(alpha = 0.24f)
-                                            else palette.surface.copy(alpha = 0.52f)
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (sleepActive) palette.accentGlow.copy(alpha = 0.52f)
-                                            else palette.glassBorder.copy(alpha = 0.20f),
-                                            RoundedCornerShape(50)
-                                        )
-                                        .clickable(onClick = onCycleSleepTimer)
-                                        .padding(horizontal = if (sleepActive) 9.dp else 8.dp),
-                                    contentAlignment = Alignment.Center
+                                        .background(palette.surface.copy(alpha = 0.46f), CircleShape)
+                                        .border(1.dp, palette.glassBorder.copy(alpha = 0.22f), CircleShape)
                                 ) {
-                                    Text(
-                                        text = if (sleepActive) "☾ ${formatTimerSec(state.sleepTimerRemainingSec)}" else "☾",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (sleepActive) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (sleepActive) palette.accentGlow else palette.textSecondary
-                                    )
-                                }
-
-                                // Vinyl toggle
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (vinylMode) palette.accent.copy(alpha = 0.24f)
-                                            else palette.surface.copy(alpha = 0.52f)
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (vinylMode) palette.accentGlow.copy(alpha = 0.52f)
-                                            else palette.glassBorder.copy(alpha = 0.20f),
-                                            CircleShape
-                                        )
-                                        .clickable {
-                                            vinylMode = !vinylMode
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "◎",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (vinylMode) palette.accentGlow else palette.textSecondary
-                                    )
-                                }
-
-                                // Settings
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.surface.copy(alpha = 0.52f))
-                                        .border(1.dp, palette.glassBorder.copy(alpha = 0.20f), CircleShape)
-                                        .clickable {
-                                            onDismiss()
-                                            onOpenSettings()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "⚙",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.textSecondary
+                                    PlayerSettingsIcon(
+                                        color = palette.textPrimary.copy(alpha = 0.82f),
+                                        size = 15.dp
                                     )
                                 }
 
                                 // Dismiss
-                                Box(
+                                PlayerTransportButton(
+                                    size = 32.dp,
+                                    onClick = onDismiss,
                                     modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.surface.copy(alpha = 0.52f))
-                                        .border(1.dp, palette.glassBorder.copy(alpha = 0.20f), CircleShape)
-                                        .clickable(onClick = onDismiss),
-                                    contentAlignment = Alignment.Center
+                                        .background(palette.surface.copy(alpha = 0.46f), CircleShape)
+                                        .border(1.dp, palette.glassBorder.copy(alpha = 0.22f), CircleShape)
                                 ) {
-                                    Text(
-                                        text = "✕",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.textSecondary
+                                    PlayerCloseIcon(
+                                        color = palette.textPrimary.copy(alpha = 0.78f),
+                                        size = 12.dp
                                     )
                                 }
                             }
@@ -1651,7 +1593,7 @@ private fun PlayerSeekBar(
             val fillWidth = (size.width * clamped).coerceAtLeast(if (clamped > 0f) hPx else 0f)
             if (fillWidth > 0f) {
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(listOf(palette.accent, palette.accentGlow)),
+                    brush = Brush.horizontalGradient(listOf(palette.accentDeep, palette.accent, palette.accentGlow)),
                     topLeft = Offset(0f, yTop),
                     size = Size(fillWidth, hPx),
                     cornerRadius = corner
@@ -1662,9 +1604,26 @@ private fun PlayerSeekBar(
                 val baseRadius = if (isScrubbing) (hPx * 1.15f).coerceAtLeast(6.dp.toPx()) else 5.dp.toPx()
                 val cx = (size.width * clamped).coerceIn(baseRadius, (size.width - baseRadius).coerceAtLeast(baseRadius))
                 drawCircle(
-                    color = palette.accentGlow,
+                    color = palette.accentGlow.copy(alpha = if (isScrubbing) 0.34f else 0.22f),
+                    radius = baseRadius * 1.75f,
+                    center = Offset(cx, size.height / 2f)
+                )
+                drawCircle(
+                    color = Color.White,
                     radius = baseRadius,
                     center = Offset(cx, size.height / 2f)
+                )
+            } else if (clamped > 0.01f) {
+                val tipX = (size.width * clamped).coerceIn(hPx / 2f, size.width - hPx / 2f)
+                drawCircle(
+                    color = palette.accentGlow.copy(alpha = 0.38f),
+                    radius = hPx * 1.35f,
+                    center = Offset(tipX, size.height / 2f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.90f),
+                    radius = hPx * 0.58f,
+                    center = Offset(tipX, size.height / 2f)
                 )
             }
         }
@@ -1732,13 +1691,30 @@ private fun formatDurationMs(ms: Long): String {
 private fun PlayerTransportButton(
     size: Dp,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (isPressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 560f),
+        label = "transportScale"
+    )
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(size)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         content()
@@ -1851,11 +1827,57 @@ private fun SkipIcon(
     }
 }
 
-private fun formatTimerSec(totalSec: Int): String {
-    val s = totalSec.coerceAtLeast(0)
-    val mins = s / 60
-    val secs = s % 60
-    return "$mins:${secs.toString().padStart(2, '0')}"
+@Composable
+private fun PlayerSettingsIcon(
+    color: Color,
+    size: Dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        val r = this.size.minDimension / 2f
+        val stroke = (r * 0.24f).coerceAtLeast(1.4.dp.toPx())
+        // Clean 8-tooth geometric gear drawn purely with crisp lines & circles
+        val innerToothR = r * 0.60f
+        val outerToothR = r * 0.90f
+        for (i in 0 until 8) {
+            val angle = (i * 45.0 * PI / 180.0).toFloat()
+            val dx = cos(angle)
+            val dy = sin(angle)
+            drawLine(
+                color = color,
+                start = Offset(cx + dx * innerToothR, cy + dy * innerToothR),
+                end = Offset(cx + dx * outerToothR, cy + dy * outerToothR),
+                strokeWidth = stroke * 1.15f,
+                cap = StrokeCap.Round
+            )
+        }
+        drawCircle(
+            color = color,
+            radius = r * 0.52f,
+            center = Offset(cx, cy),
+            style = Stroke(width = stroke)
+        )
+        drawCircle(
+            color = color.copy(alpha = 0.85f),
+            radius = r * 0.18f,
+            center = Offset(cx, cy)
+        )
+    }
+}
+
+@Composable
+private fun PlayerCloseIcon(
+    color: Color,
+    size: Dp
+) {
+    Canvas(modifier = Modifier.size(size)) {
+        val pad = this.size.minDimension * 0.16f
+        val end = this.size.minDimension - pad
+        val sw = 1.75.dp.toPx()
+        drawLine(color, Offset(pad, pad), Offset(end, end), sw, StrokeCap.Round)
+        drawLine(color, Offset(end, pad), Offset(pad, end), sw, StrokeCap.Round)
+    }
 }
 
 @Composable
@@ -1866,9 +1888,9 @@ private fun AudioWaveRing(
     modifier: Modifier = Modifier
 ) {
     val phaseState = remember { mutableFloatStateOf(0f) }
-    val intensity by animateFloatAsState(
+    val intensityState = animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = tween(420),
+        animationSpec = tween(460),
         label = "waveRingIntensity"
     )
     LaunchedEffect(isPlaying) {
@@ -1878,40 +1900,60 @@ private fun AudioWaveRing(
             withFrameNanos { nanos ->
                 if (lastNanos != 0L) {
                     val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    phaseState.floatValue = (phaseState.floatValue + dt * 2.6f) % (2f * PI.toFloat() * 100f)
+                    phaseState.floatValue = (phaseState.floatValue + dt * 2.4f) % (2f * PI.toFloat() * 100f)
                 }
                 lastNanos = nanos
             }
         }
     }
 
-    if (intensity <= 0.01f) return
+    if (intensityState.value <= 0.01f) return
 
     Canvas(modifier = modifier) {
+        val intensity = intensityState.value
         val c = Offset(size.width / 2f, size.height / 2f)
-        val innerR = size.minDimension * 0.405f
-        val maxBar = size.minDimension * 0.088f
+        val innerR = size.minDimension * 0.402f
+        val maxBar = size.minDimension * 0.092f
         val phase = phaseState.floatValue
-        val count = 36
+        val count = 48
         val step = (2.0 * PI / count).toFloat()
-        val strokeW = 2.dp.toPx()
+        val strokeW = 1.9.dp.toPx()
+
+        // Subtle luminous base halo ring
+        drawCircle(
+            color = glowColor.copy(alpha = 0.14f * intensity),
+            radius = innerR,
+            center = c,
+            style = Stroke(width = 1.2.dp.toPx())
+        )
 
         for (i in 0 until count) {
             val angle = i * step
-            val w1 = sin(phase * 1.4f + i * 0.52f)
-            val w2 = cos(phase * 0.9f - i * 0.87f)
-            val amp = (0.28f + 0.72f * ((w1 * 0.55f + w2 * 0.45f) * 0.5f + 0.5f)) * intensity
+            val w1 = sin(phase * 1.45f + i * 0.44f)
+            val w2 = cos(phase * 0.85f - i * 0.72f)
+            val w3 = sin(phase * 2.1f + i * 0.22f)
+            val wave = (w1 * 0.46f + w2 * 0.34f + w3 * 0.20f) * 0.5f + 0.5f
+            val amp = (0.22f + 0.78f * wave * wave) * intensity
             val len = maxBar * amp
             val dx = cos(angle)
             val dy = sin(angle)
-            val barColor = if (i % 2 == 0) glowColor else accentColor
+            val barColor = if (i % 3 == 0) glowColor else accentColor
+            val endX = c.x + dx * (innerR + len)
+            val endY = c.y + dy * (innerR + len)
             drawLine(
-                color = barColor.copy(alpha = (0.25f + 0.52f * amp) * intensity),
+                color = barColor.copy(alpha = (0.24f + 0.58f * amp) * intensity),
                 start = Offset(c.x + dx * innerR, c.y + dy * innerR),
-                end = Offset(c.x + dx * (innerR + len), c.y + dy * (innerR + len)),
+                end = Offset(endX, endY),
                 strokeWidth = strokeW,
                 cap = StrokeCap.Round
             )
+            if (amp > 0.62f) {
+                drawCircle(
+                    color = Color.White.copy(alpha = (amp - 0.55f) * 0.85f * intensity),
+                    radius = 1.15.dp.toPx(),
+                    center = Offset(endX, endY)
+                )
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.aurora.proxy"
-version = "0.5.3"
+version = "0.6.0"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -33,23 +33,20 @@ compose.desktop {
         mainClass = "com.aurora.proxy.MainKt"
 
         jvmArgs(
-            "-XX:+UseSerialGC",
-            "-Xms8m",
-            "-Xmx96m",
-            "-XX:MaxMetaspaceSize=80m",
-            "-XX:CompressedClassSpaceSize=32m",
-            "-XX:ReservedCodeCacheSize=24m",
-            "-XX:TieredStopAtLevel=1",
-            "-XX:MinHeapFreeRatio=10",
-            "-XX:MaxHeapFreeRatio=20",
-            "-Xss256k",
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=5",
+            "-Xms24m",
+            "-Xmx256m",
+            "-XX:MaxMetaspaceSize=128m",
+            "-XX:ReservedCodeCacheSize=64m",
+            "-Xss512k",
             "-Dskiko.vsync.enabled=true"
         )
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi)
             packageName = "Aurora Proxy"
-            packageVersion = "0.5.3"
+            packageVersion = "0.6.0"
             description = "Aurora Proxy — VPN & Proxy Client"
             vendor = "Aurora"
 

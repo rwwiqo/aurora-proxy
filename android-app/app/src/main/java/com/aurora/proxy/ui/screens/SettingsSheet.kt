@@ -143,7 +143,8 @@ fun SettingsSheet(
     onVisualConfigChange: (AuroraVisualConfig) -> Unit,
     onNetworkFlagsChange: (NetworkToggleFlags) -> Unit,
     onDismiss: () -> Unit,
-    initialPage: Int = 0
+    initialPage: Int = 0,
+    onProtectionChanged: (ProtectionConfig) -> Unit = {}
 ) {
     val palette = LocalAuroraPalette.current
     val context = LocalContext.current
@@ -153,6 +154,10 @@ fun SettingsSheet(
     var page by remember(initialPage) { mutableIntStateOf(initialPage) }
     var splitConfig by remember { mutableStateOf(NetworkRouting.loadSplit(context)) }
     var protectionConfig by remember { mutableStateOf(NetworkRouting.loadProtection(context)) }
+
+    LaunchedEffect(Unit) {
+        com.aurora.proxy.vpn.AuroraVpnService.initBlockedCounter(context)
+    }
 
     val refreshRate = remember(localView) {
         val display = localView.display
@@ -174,6 +179,7 @@ fun SettingsSheet(
     fun updateProtection(updated: ProtectionConfig) {
         protectionConfig = updated
         NetworkRouting.saveProtection(context, updated)
+        onProtectionChanged(updated)
     }
 
     val sheetAlpha = (0.76f + 0.22f * visualConfig.glassOpacity).coerceIn(0.78f, 0.98f)
@@ -571,6 +577,9 @@ private fun SettingsMainPage(
         }
 
         SettingsLabel(strings.sectionProtection)
+        val blockedSession by com.aurora.proxy.vpn.AuroraVpnService.blockedSessionFlow.collectAsState()
+        val blockedTotal by com.aurora.proxy.vpn.AuroraVpnService.blockedTotalFlow.collectAsState()
+        val protectionOn = protectionConfig.blockAds || protectionConfig.blockMalware
         LiquidGlassCard(shape = RoundedCornerShape(24.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                 SettingsSwitchRow(
@@ -590,6 +599,35 @@ private fun SettingsMainPage(
                         onProtectionChange(protectionConfig.copy(blockMalware = it))
                     }
                 )
+                if (protectionOn || blockedTotal > 0L) {
+                    SettingsDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (protectionOn) palette.accentGlow else palette.textSecondary.copy(alpha = 0.55f)
+                                )
+                        )
+                        Text(
+                            text = when {
+                                blockedSession > 0L -> strings.blockedStats(blockedSession, blockedTotal)
+                                protectionOn && blockedTotal > 0L -> strings.blockedStats(0L, blockedTotal)
+                                protectionOn -> strings.blockedActiveZero
+                                else -> strings.blockedTotalOnly(blockedTotal)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (protectionOn) palette.accentGlow else palette.textSecondary
+                        )
+                    }
+                }
             }
         }
         Text(

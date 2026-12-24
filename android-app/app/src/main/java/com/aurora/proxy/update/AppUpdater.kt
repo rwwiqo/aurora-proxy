@@ -29,6 +29,7 @@ import java.net.URL
 
 object AppUpdateConfig {
     const val UPDATE_FEED_URL = "https://api.github.com/repos/rwwiqo/aurora-proxy/releases/latest"
+    const val RELEASES_URL = "https://github.com/rwwiqo/aurora-proxy/releases"
     const val SUPPORT_EMAIL = "rwwiqo@gmail.com"
 }
 @Immutable
@@ -51,8 +52,8 @@ sealed interface UpdateStatus {
 
 @Immutable
 data class UpdateUiState(
-    val currentVersionName: String = "0.5.3",
-    val currentVersionCode: Long = 8L,
+    val currentVersionName: String = "0.6.0",
+    val currentVersionCode: Long = 9L,
     val status: UpdateStatus = UpdateStatus.Idle,
     val availableRelease: AppReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
@@ -327,10 +328,10 @@ object AppUpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            val versionName = info.versionName ?: "0.5.3"
+            val versionName = info.versionName ?: "0.6.0"
             val versionCode = PackageInfoCompat.getLongVersionCode(info)
             versionName to versionCode
-        }.getOrElse { "0.5.3" to 8L }
+        }.getOrElse { "0.6.0" to 9L }
     }
 
     private fun fetchLatestRelease(feedUrl: String): AppReleaseInfo {
