@@ -200,7 +200,7 @@ object AppUpdateManager {
         _state.update { it.copy(status = UpdateStatus.ReadyToInstall(release, installerFile)) }
         runCatching {
             // Stop sing-box & system proxy so MSI can cleanly replace all files without locks
-            runCatching { com.aurora.proxy.vpn.AuroraVpnService.stop() }
+            runCatching { com.aurora.proxy.vpn.AuroraVpnService.stopBlocking() }
             if (installerFile.name.endsWith(".msi", ignoreCase = true)) {
                 val currentPid = ProcessHandle.current().pid()
                 val currentExe = ProcessHandle.current().info().command().orElse("")
