@@ -201,6 +201,7 @@ fun HomeScreen(
         visualConfig.playerSource,
         visualConfig.playerAppFilter,
         visualConfig.playerLocalPath,
+        visualConfig.playerLocalName,
         visualConfig.playerLoopLocal,
         visualConfig.playerVolume
     ) {

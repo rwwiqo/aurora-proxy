@@ -10,13 +10,14 @@ object AuroraCore {
     }
 
     private fun loadNativeLibrary() {
-        val outFile = File(DesktopPlatform.binDir, "aurora_jni.dll")
+        val libFileName = if (DesktopPlatform.isWindows) "aurora_jni.dll" else "libaurora_jni.so"
+        val outFile = File(DesktopPlatform.binDir, libFileName)
         val stampFile = File(DesktopPlatform.binDir, "aurora_jni.ver")
-        val expectedVer = "0.5.0"
+        val expectedVer = "0.6.0"
         val needExtract = !outFile.exists() || !stampFile.exists() ||
             runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
         if (needExtract) {
-            val stream = AuroraCore::class.java.getResourceAsStream("/native/aurora_jni.dll")
+            val stream = AuroraCore::class.java.getResourceAsStream("/native/$libFileName")
             if (stream != null) {
                 stream.use { input ->
                     outFile.outputStream().use { output ->
@@ -28,9 +29,21 @@ object AuroraCore {
         }
         if (outFile.exists()) {
             System.load(outFile.absolutePath)
-        } else {
-            System.loadLibrary("aurora_jni")
+            return
         }
+        if (DesktopPlatform.isLinux) {
+            val devCandidates = listOf(
+                File("src/main/resources/native/$libFileName"),
+                File("../rust-jni/target/release/$libFileName"),
+                File("rust-jni/target/release/$libFileName")
+            )
+            val found = devCandidates.firstOrNull { it.exists() }
+            if (found != null) {
+                System.load(found.absolutePath)
+                return
+            }
+        }
+        System.loadLibrary("aurora_jni")
     }
 
     @JvmStatic external fun nativeInit(storagePath: String): String

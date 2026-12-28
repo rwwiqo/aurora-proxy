@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Aurora Proxy
+Comment=Aurora Proxy — VPN & Proxy Client
+Exec=env _JAVA_AWT_WM_NONREPARENTING=1 /usr/bin/aurora-proxy %U
+Icon=aurora-proxy
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=com-aurora-proxy-MainKt

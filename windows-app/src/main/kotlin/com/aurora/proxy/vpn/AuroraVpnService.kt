@@ -74,7 +74,7 @@ object AuroraVpnService {
     init {
         Runtime.getRuntime().addShutdownHook(Thread {
             runCatching {
-                disableWindowsSystemProxy(notify = true)
+                disableSystemProxy(notify = true)
                 singBoxProcess?.destroyForcibly()
             }
         })
@@ -128,13 +128,14 @@ object AuroraVpnService {
 
             fun failEarly(msg: String): Result<Unit> {
                 _lastErrorFlow.value = msg
-                if (hadPrevious) notifyWindowsProxyChanged()
+                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged()
                 return Result.failure(IllegalStateException(msg))
             }
 
             val singBoxExe = resolveSingBoxExecutable()
                 ?: run {
-                    val msg = "Не найден sing-box.exe. Положите его в ${DesktopPlatform.binDir.absolutePath}"
+                    val binName = if (DesktopPlatform.isWindows) "sing-box.exe" else "sing-box"
+                    val msg = "Не найден $binName. Положите его в ${DesktopPlatform.binDir.absolutePath} или установите в PATH"
                     appendLog("ERROR: $msg")
                     return failEarly(msg)
                 }
@@ -167,7 +168,7 @@ object AuroraVpnService {
             if (checkExit.isFailure) {
                 val ex = checkExit.exceptionOrNull()!!
                 _lastErrorFlow.value = ex.message
-                if (hadPrevious) notifyWindowsProxyChanged()
+                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged()
                 return Result.failure(ex)
             }
 
@@ -198,7 +199,7 @@ object AuroraVpnService {
                             if (isConnected && code != null && code != 0) {
                                 _lastErrorFlow.value = "sing-box exited with code $code"
                             }
-                            disableWindowsSystemProxy(notify = true)
+                            disableSystemProxy(notify = true)
                             isConnected = false
                             _isConnectedFlow.value = false
                             singBoxProcess = null
@@ -225,9 +226,12 @@ object AuroraVpnService {
                     return Result.failure(IllegalStateException(msg))
                 }
 
+                if (DesktopPlatform.isLinux) {
+                    enableLinuxSystemProxy(localPort)
+                }
                 isConnected = true
                 _isConnectedFlow.value = true
-                appendLog("Connected via Windows System Proxy (127.0.0.1:$localPort)")
+                appendLog("Connected via System Proxy (127.0.0.1:$localPort)")
                 Result.success(Unit)
             } catch (e: Exception) {
                 stopInternal()
@@ -277,7 +281,7 @@ object AuroraVpnService {
             appendLog("Disconnected")
         }
         if (hadProcess || wasConnected) {
-            disableWindowsSystemProxy(notify = notifyProxy)
+            disableSystemProxy(notify = notifyProxy)
         }
     }
 
@@ -302,11 +306,14 @@ object AuroraVpnService {
 
     private fun killOrphanedSingBoxIfNeeded(port: Int) {
         if (!isPortListening(port)) return
-        val expectedExe = File(DesktopPlatform.binDir, "sing-box.exe").absolutePath
+        val binName = if (DesktopPlatform.isWindows) "sing-box.exe" else "sing-box"
+        val expectedExe = File(DesktopPlatform.binDir, binName).absolutePath
         runCatching {
             ProcessHandle.allProcesses().forEach { handle ->
                 val cmd = handle.info().command().orElse("")
-                if (cmd.equals(expectedExe, ignoreCase = true)) {
+                if (cmd.equals(expectedExe, ignoreCase = DesktopPlatform.isWindows) ||
+                    (!DesktopPlatform.isWindows && File(cmd).name == "sing-box")
+                ) {
                     appendLog("Stopping stale sing-box process (pid=${handle.pid()})")
                     handle.destroyForcibly()
                     runCatching { handle.onExit().get(1, TimeUnit.SECONDS) }
@@ -342,16 +349,17 @@ object AuroraVpnService {
     }
 
     private fun resolveSingBoxExecutable(): File? {
-        val bundled = File(DesktopPlatform.binDir, "sing-box.exe")
+        val binName = if (DesktopPlatform.isWindows) "sing-box.exe" else "sing-box"
+        val bundled = File(DesktopPlatform.binDir, binName)
         val stamp = File(DesktopPlatform.binDir, "sing-box.ver")
-        val expectedVer = "1.14.9"
+        val expectedVer = "1.14.11"
         val needExtract = !bundled.exists() || !stamp.exists() ||
             runCatching { stamp.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
         if (needExtract) {
-            val resourceStream = AuroraVpnService::class.java.getResourceAsStream("/native/sing-box.exe")
+            val resourceStream = AuroraVpnService::class.java.getResourceAsStream("/native/$binName")
             if (resourceStream != null) {
                 val extracted = runCatching {
-                    val tmp = File(DesktopPlatform.binDir, "sing-box.exe.tmp")
+                    val tmp = File(DesktopPlatform.binDir, "$binName.tmp")
                     resourceStream.use { input ->
                         tmp.outputStream().use { output ->
                             input.copyTo(output, 16384)
@@ -362,23 +370,83 @@ object AuroraVpnService {
                         tmp.copyTo(bundled, overwrite = true)
                         tmp.delete()
                     }
+                    if (!DesktopPlatform.isWindows) bundled.setExecutable(true)
                     stamp.writeText(expectedVer, Charsets.UTF_8)
                     true
                 }.getOrDefault(false)
                 if (extracted && bundled.exists()) return bundled
             }
         }
-        if (bundled.exists()) return bundled
+        if (bundled.exists()) {
+            if (!DesktopPlatform.isWindows && !bundled.canExecute()) bundled.setExecutable(true)
+            return bundled
+        }
 
-        val local = File("sing-box.exe")
-        if (local.exists()) return local
+        val local = File(binName)
+        if (local.exists()) {
+            if (!DesktopPlatform.isWindows && !local.canExecute()) local.setExecutable(true)
+            return local
+        }
 
         val pathEnv = System.getenv("PATH").orEmpty()
         for (dir in pathEnv.split(File.pathSeparatorChar)) {
-            val candidate = File(dir, "sing-box.exe")
-            if (candidate.exists()) return candidate
+            val candidate = File(dir, binName)
+            if (candidate.exists() && candidate.canExecute()) return candidate
         }
         return null
+    }
+
+    private fun disableSystemProxy(notify: Boolean = true) {
+        if (DesktopPlatform.isWindows) {
+            disableWindowsSystemProxy(notify)
+        } else if (DesktopPlatform.isLinux) {
+            disableLinuxSystemProxy()
+        }
+    }
+
+    private fun enableLinuxSystemProxy(port: Int) {
+        val portStr = port.toString()
+        runCatching {
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy", "mode", "manual")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.http", "host", "127.0.0.1")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.http", "port", portStr)
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.https", "host", "127.0.0.1")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.https", "port", portStr)
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.socks", "host", "127.0.0.1")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.socks", "port", portStr)
+                .start().waitFor(2, TimeUnit.SECONDS)
+        }
+        runCatching {
+            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", "http://127.0.0.1:$portStr")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", "http://127.0.0.1:$portStr")
+                .start().waitFor(2, TimeUnit.SECONDS)
+            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", "socks://127.0.0.1:$portStr")
+                .start().waitFor(2, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun disableLinuxSystemProxy() {
+        runCatching {
+            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy", "mode", "none")
+                .start().waitFor(2, TimeUnit.SECONDS)
+        }
+        runCatching {
+            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
+                .start().waitFor(2, TimeUnit.SECONDS)
+        }
+        runCatching {
+            ProcessBuilder("kwriteconfig5", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
+                .start().waitFor(2, TimeUnit.SECONDS)
+        }
     }
 
     private fun disableWindowsSystemProxy(notify: Boolean = true) {

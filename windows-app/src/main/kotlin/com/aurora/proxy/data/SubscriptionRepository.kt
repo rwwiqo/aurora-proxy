@@ -1665,12 +1665,15 @@ object SubscriptionRepository {
         if (compact.length < 8 || compact.contains("://") || compact.startsWith("{") || compact.startsWith("[")) {
             return null
         }
-        val flags = if (compact.contains('-') || compact.contains('_')) {
-            true
-        } else {
-            false
+        val isUrlSafe = compact.contains('-') || compact.contains('_')
+        val padded = when (compact.length % 4) {
+            2 -> "$compact=="
+            3 -> "$compact="
+            else -> compact
         }
-        val bytes = runCatching { if (flags) Base64.getUrlDecoder().decode(compact) else Base64.getDecoder().decode(compact) }.getOrNull() ?: return null
+        val bytes = runCatching {
+            if (isUrlSafe) Base64.getUrlDecoder().decode(padded) else Base64.getDecoder().decode(padded)
+        }.getOrNull() ?: return null
         val decoded = runCatching { String(bytes, StandardCharsets.UTF_8) }.getOrNull() ?: return null
         val trimmed = decoded.trimStart { it.isWhitespace() || it == '\uFEFF' }
         return if (
@@ -1705,9 +1708,19 @@ object SubscriptionRepository {
     private fun deriveTitle(urlString: String, profileTitleHeader: String?): String {
         val raw = profileTitleHeader?.trim().orEmpty()
         if (raw.startsWith("base64:", ignoreCase = true)) {
-            val encoded = raw.substringAfter(":").trim()
+            val encoded = raw.substringAfter(":").filterNot { it.isWhitespace() }
+            val padded = when (encoded.length % 4) {
+                2 -> "$encoded=="
+                3 -> "$encoded="
+                else -> encoded
+            }
             val decoded = runCatching {
-                String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8).trim()
+                val bytes = if (padded.contains('-') || padded.contains('_')) {
+                    Base64.getUrlDecoder().decode(padded)
+                } else {
+                    Base64.getDecoder().decode(padded)
+                }
+                String(bytes, StandardCharsets.UTF_8).trim()
             }.getOrNull()
             if (!decoded.isNullOrBlank()) return decoded
         } else if (raw.isNotBlank()) {
@@ -1724,8 +1737,8 @@ object SubscriptionRepository {
 
     private fun fetchSubscriptionText(context: Context, urlString: String): FetchedSubscription {
         val hwid = getDeviceHwid(context)
-        val osVersion = System.getProperty("os.version") ?: "11"
-        val deviceModel = "Windows Desktop"
+        val osVersion = System.getProperty("os.version") ?: if (DesktopPlatform.isLinux) "6" else "11"
+        val deviceModel = if (DesktopPlatform.isLinux) "Linux Desktop" else "Windows Desktop"
         val userAgents = listOf(
             "v2rayNG/1.8.38",
             "Happ/2.5.0",
@@ -1772,7 +1785,7 @@ object SubscriptionRepository {
                 setRequestProperty("User-Agent", userAgent)
                 setRequestProperty("Accept", "*/*")
                 setRequestProperty("x-hwid", hwid)
-                setRequestProperty("x-device-os", "Windows")
+                setRequestProperty("x-device-os", if (DesktopPlatform.isLinux) "Linux" else "Windows")
                 setRequestProperty("x-ver-os", osVersion)
                 setRequestProperty("x-device-model", deviceModel)
             }

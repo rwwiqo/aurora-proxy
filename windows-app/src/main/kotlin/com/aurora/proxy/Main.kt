@@ -161,9 +161,10 @@ fun main(args: Array<String>) {
             logFile.writeText(throwable.stackTraceToString(), Charsets.UTF_8)
         }
         runCatching {
+            val crashLogPath = java.io.File(DesktopPlatform.dataDir, "crash.log").absolutePath
             javax.swing.JOptionPane.showMessageDialog(
                 null,
-                "Aurora Proxy error:\n${throwable.message ?: throwable::class.simpleName}\n\nLog: ${DesktopPlatform.dataDir.absolutePath}\\crash.log",
+                "Aurora Proxy error:\n${throwable.message ?: throwable::class.simpleName}\n\nLog: $crashLogPath",
                 "Aurora Proxy",
                 javax.swing.JOptionPane.ERROR_MESSAGE
             )
@@ -187,6 +188,7 @@ fun main(args: Array<String>) {
     var bringToFrontTrigger by remember { mutableIntStateOf(0) }
     val windowState = rememberWindowState(size = DpSize(440.dp, 840.dp))
     val trayState = rememberTrayState()
+    val hasSystemTray = remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
     val trayScope = rememberCoroutineScope()
     val isConnected by AuroraVpnService.isConnectedFlow.collectAsState()
     val activeServer by AuroraVpnService.activeServerNameFlow.collectAsState()
@@ -259,6 +261,7 @@ fun main(args: Array<String>) {
             if (isRu) "⚪ Отключено" else "⚪ Disconnected"
     }
 
+    if (hasSystemTray) {
     Tray(
         state = trayState,
         icon = iconPainter,
@@ -313,10 +316,19 @@ fun main(args: Array<String>) {
             }
         }
     )
+    }
 
     if (isWindowVisible) {
     Window(
-        onCloseRequest = { isWindowVisible = false },
+        onCloseRequest = {
+            if (hasSystemTray) {
+                isWindowVisible = false
+            } else {
+                com.aurora.proxy.media.AuroraMediaController.shutdown()
+                AuroraVpnService.stopBlocking()
+                exitApplication()
+            }
+        },
         visible = true,
         state = windowState,
         title = "Aurora Proxy",

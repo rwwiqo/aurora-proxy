@@ -28,8 +28,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -1519,6 +1520,7 @@ private fun PlayerSeekBar(
     onScrubStart: (Float) -> Unit,
     onScrubChange: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
+    @Suppress("UNUSED_PARAMETER")
     onTapSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
     alwaysShowThumb: Boolean = false,
@@ -1527,7 +1529,6 @@ private fun PlayerSeekBar(
     val palette = LocalAuroraPalette.current
     var barWidthPx by remember { mutableFloatStateOf(1f) }
     var currentDragFrac by remember { mutableFloatStateOf(progress) }
-    val latestOnTap by rememberUpdatedState(onTapSeek)
     val latestOnStart by rememberUpdatedState(onScrubStart)
     val latestOnChange by rememberUpdatedState(onScrubChange)
     val latestOnEnd by rememberUpdatedState(onScrubEnd)
@@ -1540,31 +1541,39 @@ private fun PlayerSeekBar(
                 if (size.width > 0) barWidthPx = size.width.toFloat()
             }
             .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                    latestOnTap(frac)
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                        currentDragFrac = frac
-                        latestOnStart(frac)
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
-                        currentDragFrac = frac
-                        latestOnChange(frac)
-                    },
-                    onDragEnd = {
-                        latestOnEnd(currentDragFrac)
-                    },
-                    onDragCancel = {
-                        latestOnCancel()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val startFrac = (down.position.x / barWidthPx).coerceIn(0f, 1f)
+                    currentDragFrac = startFrac
+                    latestOnStart(startFrac)
+                    var completed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                completed = true
+                                break
+                            }
+                            val nextFrac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                            if (nextFrac != currentDragFrac) {
+                                currentDragFrac = nextFrac
+                                latestOnChange(nextFrac)
+                            }
+                            change.consume()
+                        }
+                    } finally {
+                        if (completed) {
+                            latestOnEnd(currentDragFrac)
+                        } else {
+                            latestOnCancel()
+                        }
                     }
-                )
+                }
             },
         contentAlignment = Alignment.Center
     ) {

@@ -194,24 +194,29 @@ fun AuroraAmbientBackground(
     val disconnectWave = remember { Animatable(0f) }
     val prevConnectedRef = remember { booleanArrayOf(isConnected) }
     LaunchedEffect(isConnected) {
-        if (isConnected && !prevConnectedRef[0]) {
-            disconnectWave.snapTo(0f)
-            connectWave.snapTo(0f)
-            connectWave.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(1150, easing = CubicBezierEasing(0.16f, 0.90f, 0.28f, 1f))
-            )
-            connectWave.snapTo(0f)
-        } else if (!isConnected && prevConnectedRef[0]) {
-            connectWave.snapTo(0f)
-            disconnectWave.snapTo(0f)
-            disconnectWave.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(920, easing = CubicBezierEasing(0.20f, 0.86f, 0.30f, 1f))
-            )
-            disconnectWave.snapTo(0f)
-        }
+        val wasConnected = prevConnectedRef[0]
         prevConnectedRef[0] = isConnected
+        connectWave.snapTo(0f)
+        disconnectWave.snapTo(0f)
+        if (isConnected && !wasConnected) {
+            try {
+                connectWave.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(1150, easing = CubicBezierEasing(0.16f, 0.90f, 0.28f, 1f))
+                )
+            } finally {
+                connectWave.snapTo(0f)
+            }
+        } else if (!isConnected && wasConnected) {
+            try {
+                disconnectWave.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(920, easing = CubicBezierEasing(0.20f, 0.86f, 0.30f, 1f))
+                )
+            } finally {
+                disconnectWave.snapTo(0f)
+            }
+        }
     }
 
     val breeze = remember {

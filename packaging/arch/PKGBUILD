@@ -1,0 +1,33 @@
+pkgname=aurora-proxy
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Aurora Proxy — VPN & Proxy Client"
+arch=('x86_64')
+url="https://github.com/rwwiqo/aurora-proxy"
+license=('custom')
+depends=('glibc' 'zlib' 'libx11' 'libxext' 'libxrender' 'libxtst' 'libxi' 'fontconfig' 'freetype2')
+optdepends=(
+    'playerctl: MPRIS music player integration'
+    'wireplumber: PipeWire volume control (wpctl)'
+    'zenity: native file chooser for local audio'
+)
+options=('!strip' '!debug')
+
+package() {
+    local app_src="${AURORA_APP_DIR:-$startdir/../../windows-app/build/compose/binaries/main/app/Aurora Proxy}"
+    local icon_src="${AURORA_ICON_FILE:-$startdir/../../windows-app/src/main/resources/aurora-proxy.png}"
+
+    install -dm755 "$pkgdir/opt/aurora-proxy"
+    cp -a "$app_src/." "$pkgdir/opt/aurora-proxy/"
+
+    install -dm755 "$pkgdir/usr/bin"
+    cat > "$pkgdir/usr/bin/aurora-proxy" <<'EOF'
+#!/usr/bin/env bash
+export _JAVA_AWT_WM_NONREPARENTING=1
+exec "/opt/aurora-proxy/bin/Aurora Proxy" "$@"
+EOF
+    chmod 755 "$pkgdir/usr/bin/aurora-proxy"
+
+    install -Dm644 "$startdir/aurora-proxy.desktop" "$pkgdir/usr/share/applications/aurora-proxy.desktop"
+    install -Dm644 "$icon_src" "$pkgdir/usr/share/icons/hicolor/256x256/apps/aurora-proxy.png"
+}

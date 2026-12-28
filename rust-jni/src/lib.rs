@@ -239,8 +239,8 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "windows")]
-mod windows_jni {
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod desktop_jni {
     use super::*;
     use jni::objects::{JClass, JString};
     use jni::sys::{jint, jlong, jstring};

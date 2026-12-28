@@ -54,6 +54,8 @@ object AuroraMediaController {
     private val lock = Any()
     private var workerProcess: Process? = null
     private var workerWriter: BufferedWriter? = null
+    private var linuxPollJob: Job? = null
+    @Volatile private var activeLinuxPlayer: String? = null
     private var sleepTimerJob: Job? = null
     private var lastConfig: AuroraVisualConfig? = null
     private var localVolume: Float = 0.85f
@@ -96,6 +98,11 @@ object AuroraMediaController {
                     return@launch
                 }
 
+                if (DesktopPlatform.isLinux) {
+                    ensureLinuxPollingLocked()
+                    return@launch
+                }
+
                 ensureWorkerRunningLocked()
 
                 val modeChanged = prev == null || prev.playerSource != config.playerSource
@@ -135,6 +142,11 @@ object AuroraMediaController {
     fun togglePlayPause() {
         _state.update { if (it.hasSession) it.copy(isPlaying = !it.isPlaying) else it }
         scope.launch {
+            if (DesktopPlatform.isLinux) {
+                pendingSeekPositionMs = -1L
+                runPlayerctl("play-pause")
+                return@launch
+            }
             synchronized(lock) {
                 pendingSeekPositionMs = -1L
                 val src = lastConfig?.playerSource ?: "system"
@@ -145,6 +157,10 @@ object AuroraMediaController {
     }
 
     private fun pausePlaybackLocked() {
+        if (DesktopPlatform.isLinux) {
+            scope.launch { runPlayerctl("pause") }
+            return
+        }
         val src = lastConfig?.playerSource ?: "system"
         if (src == "local") sendCommandLocked("LOCAL_PAUSE")
         else sendCommandLocked("SYS_PAUSE")
@@ -152,6 +168,11 @@ object AuroraMediaController {
 
     fun skipNext() {
         scope.launch {
+            if (DesktopPlatform.isLinux) {
+                pendingSeekPositionMs = -1L
+                runPlayerctl("next")
+                return@launch
+            }
             synchronized(lock) {
                 pendingSeekPositionMs = -1L
                 val src = lastConfig?.playerSource ?: "system"
@@ -163,6 +184,11 @@ object AuroraMediaController {
 
     fun skipPrevious() {
         scope.launch {
+            if (DesktopPlatform.isLinux) {
+                pendingSeekPositionMs = -1L
+                runPlayerctl("previous")
+                return@launch
+            }
             synchronized(lock) {
                 pendingSeekPositionMs = -1L
                 val src = lastConfig?.playerSource ?: "system"
@@ -175,13 +201,20 @@ object AuroraMediaController {
     fun seekTo(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
         val dur = _state.value.durationMs
-        if (dur > 0L) {
-            val targetMs = (dur * clamped).toLong().coerceIn(0L, dur)
+        val targetMs = if (dur > 0L) (dur * clamped).toLong().coerceIn(0L, dur) else -1L
+        if (targetMs >= 0L) {
             pendingSeekPositionMs = targetMs
             pendingSeekDeadlineMs = System.currentTimeMillis() + 1800L
             _state.update { it.copy(positionMs = targetMs) }
         }
         scope.launch {
+            if (DesktopPlatform.isLinux) {
+                if (targetMs >= 0L) {
+                    val secs = "%.3f".format(java.util.Locale.US, targetMs / 1000.0)
+                    runPlayerctl("position", secs)
+                }
+                return@launch
+            }
             synchronized(lock) {
                 val src = lastConfig?.playerSource ?: "system"
                 if (src == "local") {
@@ -208,6 +241,11 @@ object AuroraMediaController {
         pendingSeekDeadlineMs = System.currentTimeMillis() + 1800L
         _state.update { it.copy(positionMs = targetMs) }
         scope.launch {
+            if (DesktopPlatform.isLinux) {
+                val secs = "%.3f".format(java.util.Locale.US, targetMs / 1000.0)
+                runPlayerctl("position", secs)
+                return@launch
+            }
             synchronized(lock) {
                 val src = lastConfig?.playerSource ?: "system"
                 if (src == "local") {
@@ -225,6 +263,10 @@ object AuroraMediaController {
         lastVolumeSetAtMs = System.currentTimeMillis()
         _state.update { it.copy(volume = clamped) }
         scope.launch {
+            if (DesktopPlatform.isLinux) {
+                setLinuxSystemVolume(clamped)
+                return@launch
+            }
             synchronized(lock) {
                 val src = lastConfig?.playerSource ?: "system"
                 if (src == "local") {
@@ -301,6 +343,23 @@ object AuroraMediaController {
     fun pickLocalMediaFile(onPicked: (path: String, displayName: String) -> Unit) {
         Thread({
             runCatching {
+                if (DesktopPlatform.isLinux) {
+                    val pickedPath = runCmdOutput(
+                        "zenity", "--file-selection",
+                        "--title=Aurora Proxy — Select Audio / MP4",
+                        "--file-filter=Audio | *.mp3 *.mp4 *.m4a *.wav *.flac *.ogg *.opus *.aac"
+                    )?.trim().orEmpty()
+                    if (pickedPath.isNotBlank()) {
+                        val full = File(pickedPath)
+                        if (full.exists()) {
+                            val cleanName = full.nameWithoutExtension
+                            javax.swing.SwingUtilities.invokeLater {
+                                onPicked(full.absolutePath, cleanName)
+                            }
+                            return@runCatching
+                        }
+                    }
+                }
                 val dialog = FileDialog(null as Frame?, "Aurora Proxy — Select Audio / MP4", FileDialog.LOAD).apply {
                     setFilenameFilter { _, name ->
                         val lower = name.lowercase()
@@ -316,7 +375,9 @@ object AuroraMediaController {
                     val full = File(dir, file)
                     if (full.exists()) {
                         val cleanName = full.nameWithoutExtension
-                        onPicked(full.absolutePath, cleanName)
+                        javax.swing.SwingUtilities.invokeLater {
+                            onPicked(full.absolutePath, cleanName)
+                        }
                     }
                 }
             }
@@ -334,11 +395,265 @@ object AuroraMediaController {
     }
 
     private fun shutdownLocked() {
+        linuxPollJob?.cancel()
+        linuxPollJob = null
+        activeLinuxPlayer = null
         runCatching { sendCommandLocked("QUIT") }
         runCatching { workerWriter?.close() }
         workerWriter = null
         runCatching { workerProcess?.destroyForcibly() }
         workerProcess = null
+    }
+
+    private fun ensureLinuxPollingLocked() {
+        if (linuxPollJob?.isActive == true) return
+        linuxPollJob = scope.launch {
+            var tick = 0
+            while (isActive) {
+                pollLinuxMpris(readVolume = (tick % 3 == 0))
+                tick++
+                delay(if (_state.value.isPlaying) 450L else 1200L)
+            }
+        }
+    }
+
+    private fun runCmdOutput(vararg cmd: String): String? {
+        return runCatching {
+            val proc = ProcessBuilder(*cmd).redirectErrorStream(false).start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return null
+            }
+            if (proc.exitValue() == 0) out else null
+        }.getOrNull()
+    }
+
+    private fun runPlayerctl(vararg args: String) {
+        val player = activeLinuxPlayer
+        val cmd = if (!player.isNullOrBlank()) {
+            arrayOf("playerctl", "-p", player, *args)
+        } else {
+            arrayOf("playerctl", *args)
+        }
+        runCmdOutput(*cmd)
+    }
+
+    private fun readLinuxSystemVolume(): Float {
+        val wp = runCmdOutput("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")?.trim()
+        if (!wp.isNullOrBlank()) {
+            val match = Regex("""Volume:\s*([0-9]+(?:\.[0-9]+)?)""").find(wp)
+            val v = match?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            if (v != null) return v.coerceIn(0f, 1f)
+        }
+        val pa = runCmdOutput("pactl", "get-sink-volume", "@DEFAULT_SINK@")
+        if (!pa.isNullOrBlank()) {
+            val match = Regex("""(\d+)%""").find(pa)
+            val pct = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (pct != null) return (pct / 100f).coerceIn(0f, 1f)
+        }
+        return -1f
+    }
+
+    private fun setLinuxSystemVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        val wpVal = "%.2f".format(java.util.Locale.US, clamped)
+        if (runCmdOutput("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", wpVal) != null) return
+        val pct = (clamped * 100f).toInt().coerceIn(0, 100)
+        runCmdOutput("pactl", "set-sink-volume", "@DEFAULT_SINK@", "${pct}%")
+    }
+
+    private fun isLinuxMusicPlayer(playerName: String, title: String, artist: String): Boolean {
+        val p = playerName.lowercase(java.util.Locale.ROOT)
+        if (p.contains("vlc") || p.contains("mpv") || p.contains("celluloid") || p.contains("totem") || p.contains("haruna")) {
+            return false
+        }
+        val t = title.lowercase(java.util.Locale.ROOT)
+        val a = artist.lowercase(java.util.Locale.ROOT)
+        if (t.contains("tiktok") || a.contains("tiktok") || a == "youtube" || a == "twitch") return false
+        if (t.contains(" - youtube") && !t.contains("youtube music")) return false
+        return true
+    }
+
+    private fun friendlyLinuxPlayerName(raw: String): String {
+        val low = raw.lowercase(java.util.Locale.ROOT)
+        return when {
+            low.contains("spotify") -> "Spotify"
+            low.contains("yandex") -> "Yandex Music"
+            low.contains("firefox") -> "Firefox"
+            low.contains("chromium") || low.contains("chrome") -> "Chrome"
+            low.contains("brave") -> "Brave"
+            low.contains("opera") -> "Opera"
+            low.contains("vivaldi") -> "Vivaldi"
+            low.contains("telegram") -> "Telegram"
+            low.contains("strawberry") -> "Strawberry"
+            low.contains("rhythmbox") -> "Rhythmbox"
+            low.contains("elisa") -> "Elisa"
+            else -> raw.substringBefore('.').replaceFirstChar { it.uppercase() }.ifBlank { "Music" }
+        }
+    }
+
+    private fun loadLinuxArt(artUrl: String): ImageBitmap? {
+        if (artUrl.isBlank()) return null
+        return runCatching {
+            val bytes = when {
+                artUrl.startsWith("file://", ignoreCase = true) -> {
+                    val f = File(java.net.URI(artUrl))
+                    if (f.exists() && f.length() in 1..4_500_000) f.readBytes() else null
+                }
+                artUrl.startsWith("http://", ignoreCase = true) || artUrl.startsWith("https://", ignoreCase = true) -> {
+                    val conn = (java.net.URL(artUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "AuroraProxy/1.0")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            conn.inputStream.use { it.readNBytes(4_500_000) }
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                else -> {
+                    val f = File(artUrl)
+                    if (f.exists() && f.length() in 1..4_500_000) f.readBytes() else null
+                }
+            }
+            if (bytes != null && bytes.isNotEmpty()) decodeCoverBytes(bytes) else null
+        }.getOrNull()
+    }
+
+    private fun pollLinuxMpris(readVolume: Boolean) {
+        val nowMs = System.currentTimeMillis()
+        val sysVol = if (readVolume) readLinuxSystemVolume() else -1f
+        val finalVol = if (nowMs - lastVolumeSetAtMs < 600L) {
+            lastReportedVolume
+        } else if (sysVol in 0f..1f) {
+            lastReportedVolume = sysVol
+            sysVol
+        } else {
+            lastReportedVolume
+        }
+
+        val players = runCmdOutput("playerctl", "--list-all")
+            ?.lines()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+        if (players.isEmpty()) {
+            activeLinuxPlayer = null
+            _state.update {
+                MediaPlayerState(
+                    hasSession = false,
+                    needsPermission = false,
+                    volume = finalVol,
+                    sleepTimerRemainingSec = currentSleepRemainingSec()
+                )
+            }
+            return
+        }
+
+        data class LinuxSession(
+            val player: String,
+            val status: String,
+            val title: String,
+            val artist: String,
+            val album: String,
+            val durMs: Long,
+            val posMs: Long,
+            val artUrl: String
+        )
+
+        val fmt = "{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{xesam:album}}\t{{mpris:length}}\t{{position}}\t{{mpris:artUrl}}"
+        val candidates = players.mapNotNull { player ->
+            val raw = runCmdOutput("playerctl", "-p", player, "metadata", "--format", fmt)?.trim()
+                ?: return@mapNotNull null
+            val parts = raw.split('\t')
+            val status = parts.getOrNull(0).orEmpty()
+            val title = parts.getOrNull(1).orEmpty()
+            val artist = parts.getOrNull(2).orEmpty()
+            val album = parts.getOrNull(3).orEmpty()
+            val durUs = parts.getOrNull(4)?.toLongOrNull() ?: 0L
+            val posUs = parts.getOrNull(5)?.toLongOrNull() ?: 0L
+            val artUrl = parts.getOrNull(6).orEmpty()
+            if (!isLinuxMusicPlayer(player, title, artist)) return@mapNotNull null
+            LinuxSession(
+                player = player,
+                status = status,
+                title = title,
+                artist = artist,
+                album = album,
+                durMs = (durUs / 1000L).coerceAtLeast(0L),
+                posMs = (posUs / 1000L).coerceAtLeast(0L),
+                artUrl = artUrl
+            )
+        }
+
+        val chosen = candidates.firstOrNull { it.status.equals("Playing", ignoreCase = true) && (it.title.isNotBlank() || it.artist.isNotBlank()) }
+            ?: candidates.firstOrNull { it.status.equals("Playing", ignoreCase = true) }
+            ?: candidates.firstOrNull { it.title.isNotBlank() || it.artist.isNotBlank() }
+            ?: candidates.firstOrNull()
+
+        if (chosen == null) {
+            activeLinuxPlayer = null
+            _state.update {
+                MediaPlayerState(
+                    hasSession = false,
+                    needsPermission = false,
+                    volume = finalVol,
+                    sleepTimerRemainingSec = currentSleepRemainingSec()
+                )
+            }
+            return
+        }
+
+        activeLinuxPlayer = chosen.player
+        val srcName = friendlyLinuxPlayerName(chosen.player)
+        val coverKey = "${chosen.title}|${chosen.artist}|$srcName"
+        if (coverKey != lastTrackKey) {
+            lastTrackKey = coverKey
+            pendingSeekPositionMs = -1L
+        }
+
+        val cachedCover = synchronized(lock) { coverCache[coverKey] }
+        val bmp = cachedCover ?: if (chosen.artUrl.isNotBlank()) {
+            loadLinuxArt(chosen.artUrl)?.also { loaded ->
+                synchronized(lock) { coverCache[coverKey] = loaded }
+            }
+        } else null
+
+        val finalPosMs = if (pendingSeekPositionMs >= 0L && nowMs < pendingSeekDeadlineMs) {
+            if (kotlin.math.abs(chosen.posMs - pendingSeekPositionMs) < 1800L) {
+                pendingSeekPositionMs = -1L
+                chosen.posMs
+            } else {
+                pendingSeekPositionMs
+            }
+        } else {
+            pendingSeekPositionMs = -1L
+            chosen.posMs
+        }
+
+        val hasSession = chosen.title.isNotBlank() || chosen.artist.isNotBlank()
+        _state.update {
+            MediaPlayerState(
+                title = chosen.title,
+                artist = chosen.artist,
+                album = chosen.album,
+                isPlaying = chosen.status.equals("Playing", ignoreCase = true),
+                positionMs = if (chosen.durMs > 0L) finalPosMs.coerceIn(0L, chosen.durMs) else finalPosMs,
+                durationMs = chosen.durMs,
+                sourceLabel = srcName,
+                coverBitmap = bmp,
+                hasSession = hasSession,
+                needsPermission = false,
+                volume = finalVol,
+                sleepTimerRemainingSec = currentSleepRemainingSec()
+            )
+        }
     }
 
     private fun sendCommandLocked(cmd: String) {
@@ -399,6 +714,7 @@ object AuroraMediaController {
             val obj = JSONObject(raw)
             val title = obj.optString("title", "")
             val artist = obj.optString("artist", "")
+            val album = obj.optString("album", "")
             val isPlaying = obj.optBoolean("playing", false)
             val posMs = obj.optLong("pos", 0L).coerceAtLeast(0L)
             val durMs = obj.optLong("dur", 0L).coerceAtLeast(0L)
@@ -455,6 +771,7 @@ object AuroraMediaController {
                 MediaPlayerState(
                     title = title,
                     artist = artist,
+                    album = album,
                     isPlaying = isPlaying,
                     positionMs = if (durMs > 0L) finalPosMs.coerceIn(0L, durMs) else finalPosMs,
                     durationMs = durMs,
@@ -698,23 +1015,36 @@ public static class AuroraWinAudio {
             if (${'$'}null -eq ${'$'}smtc) { return ${'$'}null }
             ${'$'}sessions = ${'$'}smtc.GetSessions()
             if (${'$'}null -eq ${'$'}sessions -or ${'$'}sessions.Count -eq 0) { return ${'$'}null }
+            ${'$'}playingFallback = ${'$'}null
             foreach (${'$'}s in ${'$'}sessions) {
                 ${'$'}pb = ${'$'}s.GetPlaybackInfo()
                 if (${'$'}null -ne ${'$'}pb -and ${'$'}pb.PlaybackStatus.value__ -eq 4) {
                     ${'$'}p = AwaitOp (${'$'}s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-                    if (Is-MusicSession ${'$'}s ${'$'}p) { return ${'$'}s }
+                    if (Is-MusicSession ${'$'}s ${'$'}p) {
+                        if (${'$'}null -ne ${'$'}p -and (('' + ${'$'}p.Title).Trim() -ne '' -or ('' + ${'$'}p.Artist).Trim() -ne '')) {
+                            return ${'$'}s
+                        }
+                        if (${'$'}null -eq ${'$'}playingFallback) { ${'$'}playingFallback = ${'$'}s }
+                    }
                 }
             }
+            if (${'$'}null -ne ${'$'}playingFallback) { return ${'$'}playingFallback }
             ${'$'}cur = ${'$'}smtc.GetCurrentSession()
             if (${'$'}null -ne ${'$'}cur) {
                 ${'$'}p = AwaitOp (${'$'}cur.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
                 if (Is-MusicSession ${'$'}cur ${'$'}p) { return ${'$'}cur }
             }
+            ${'$'}anyFallback = ${'$'}null
             foreach (${'$'}s in ${'$'}sessions) {
                 ${'$'}p = AwaitOp (${'$'}s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-                if (Is-MusicSession ${'$'}s ${'$'}p) { return ${'$'}s }
+                if (Is-MusicSession ${'$'}s ${'$'}p) {
+                    if (${'$'}null -ne ${'$'}p -and (('' + ${'$'}p.Title).Trim() -ne '' -or ('' + ${'$'}p.Artist).Trim() -ne '')) {
+                        return ${'$'}s
+                    }
+                    if (${'$'}null -eq ${'$'}anyFallback) { ${'$'}anyFallback = ${'$'}s }
+                }
             }
-            return ${'$'}null
+            return ${'$'}anyFallback
         }
 
         function Read-ThumbBase64(${'$'}key, ${'$'}thumbRef) {
@@ -736,10 +1066,11 @@ public static class AuroraWinAudio {
             return 'Music'
         }
 
-        function Emit-State(${'$'}title, ${'$'}artist, ${'$'}playing, ${'$'}pos, ${'$'}dur, ${'$'}src, ${'$'}has, ${'$'}cover, ${'$'}vol) {
+        function Emit-State(${'$'}title, ${'$'}artist, ${'$'}album, ${'$'}playing, ${'$'}pos, ${'$'}dur, ${'$'}src, ${'$'}has, ${'$'}cover, ${'$'}vol) {
             ${'$'}payload = @{
                 title = ${'$'}title
                 artist = ${'$'}artist
+                album = ${'$'}album
                 playing = [bool]${'$'}playing
                 pos = [long]${'$'}pos
                 dur = [long]${'$'}dur
@@ -854,15 +1185,27 @@ public static class AuroraWinAudio {
                         ${'$'}ms = 0L
                         if ([long]::TryParse(${'$'}cmd.Substring(12).Trim(), [ref]${'$'}ms)) {
                             ${'$'}clampedMs = [Math]::Max(0L, ${'$'}ms)
-                            ${'$'}targetTicks = [long](${'$'}clampedMs * 10000L)
+                            ${'$'}rawTicks = [long](${'$'}clampedMs * 10000L)
+                            ${'$'}targetTicks = ${'$'}rawTicks
+                            ${'$'}baseTicks = 0L
                             ${'$'}tl = ${'$'}s.GetTimelineProperties()
                             if (${'$'}null -ne ${'$'}tl) {
                                 ${'$'}baseTicks = ${'$'}tl.StartTime.Ticks
                                 if (${'$'}baseTicks -gt 0) { ${'$'}targetTicks += ${'$'}baseTicks }
-                                ${'$'}endTicks = ${'$'}tl.EndTime.Ticks
-                                if (${'$'}endTicks -gt 0 -and ${'$'}targetTicks -gt ${'$'}endTicks) { ${'$'}targetTicks = ${'$'}endTicks }
+                                ${'$'}minT = ${'$'}tl.MinSeekTime.Ticks
+                                ${'$'}maxT = ${'$'}tl.MaxSeekTime.Ticks
+                                if (${'$'}maxT -gt ${'$'}minT) {
+                                    if (${'$'}targetTicks -lt ${'$'}minT) { ${'$'}targetTicks = ${'$'}minT }
+                                    if (${'$'}targetTicks -gt ${'$'}maxT) { ${'$'}targetTicks = ${'$'}maxT }
+                                } else {
+                                    ${'$'}endTicks = ${'$'}tl.EndTime.Ticks
+                                    if (${'$'}endTicks -gt 0 -and ${'$'}targetTicks -gt ${'$'}endTicks) { ${'$'}targetTicks = ${'$'}endTicks }
+                                }
                             }
-                            [void]${'$'}s.TryChangePlaybackPositionAsync(${'$'}targetTicks)
+                            ${'$'}ok = AwaitOp (${'$'}s.TryChangePlaybackPositionAsync(${'$'}targetTicks)) ([bool])
+                            if (-not ${'$'}ok -and ${'$'}baseTicks -gt 0) {
+                                [void](AwaitOp (${'$'}s.TryChangePlaybackPositionAsync(${'$'}rawTicks)) ([bool]))
+                            }
                         }
                     }
                 } elseif (${'$'}cmd -like 'SYS_SEEK *') {
@@ -870,12 +1213,29 @@ public static class AuroraWinAudio {
                     if (${'$'}null -ne ${'$'}s) {
                         ${'$'}tl = ${'$'}s.GetTimelineProperties()
                         if (${'$'}null -ne ${'$'}tl) {
-                            ${'$'}durMs = ${'$'}tl.EndTime.TotalMilliseconds
+                            ${'$'}startTicks = ${'$'}tl.StartTime.Ticks
+                            ${'$'}endTicks = ${'$'}tl.EndTime.Ticks
+                            ${'$'}spanTicks = ${'$'}endTicks - ${'$'}startTicks
+                            if (${'$'}spanTicks -le 0) {
+                                ${'$'}startTicks = ${'$'}tl.MinSeekTime.Ticks
+                                ${'$'}endTicks = ${'$'}tl.MaxSeekTime.Ticks
+                                ${'$'}spanTicks = ${'$'}endTicks - ${'$'}startTicks
+                            }
                             ${'$'}frac = 0.0
-                            if (${'$'}durMs -gt 0 -and [double]::TryParse(${'$'}cmd.Substring(9).Trim(), [System.Globalization.CultureInfo]::InvariantCulture, [ref]${'$'}frac)) {
+                            if (${'$'}spanTicks -gt 0 -and [double]::TryParse(${'$'}cmd.Substring(9).Trim(), [System.Globalization.CultureInfo]::InvariantCulture, [ref]${'$'}frac)) {
                                 ${'$'}clamped = [Math]::Max(0.0, [Math]::Min(1.0, ${'$'}frac))
-                                ${'$'}targetTicks = [long](${'$'}durMs * ${'$'}clamped * 10000.0)
-                                [void]${'$'}s.TryChangePlaybackPositionAsync(${'$'}targetTicks)
+                                ${'$'}offsetTicks = [long]([double]${'$'}spanTicks * ${'$'}clamped)
+                                ${'$'}targetTicks = ${'$'}startTicks + ${'$'}offsetTicks
+                                ${'$'}minT = ${'$'}tl.MinSeekTime.Ticks
+                                ${'$'}maxT = ${'$'}tl.MaxSeekTime.Ticks
+                                if (${'$'}maxT -gt ${'$'}minT) {
+                                    if (${'$'}targetTicks -lt ${'$'}minT) { ${'$'}targetTicks = ${'$'}minT }
+                                    if (${'$'}targetTicks -gt ${'$'}maxT) { ${'$'}targetTicks = ${'$'}maxT }
+                                }
+                                ${'$'}ok = AwaitOp (${'$'}s.TryChangePlaybackPositionAsync(${'$'}targetTicks)) ([bool])
+                                if (-not ${'$'}ok -and ${'$'}startTicks -gt 0) {
+                                    [void](AwaitOp (${'$'}s.TryChangePlaybackPositionAsync(${'$'}offsetTicks)) ([bool]))
+                                }
                             }
                         }
                     }
@@ -908,9 +1268,9 @@ public static class AuroraWinAudio {
                             ${'$'}localPlaying = ${'$'}false
                         }
                     }
-                    Emit-State ${'$'}localTitle 'Local Audio' ${'$'}localPlaying ${'$'}posMs ${'$'}durMs 'Local' ${'$'}true '' ${'$'}mp.Volume
+                    Emit-State ${'$'}localTitle 'Local Audio' '' ${'$'}localPlaying ${'$'}posMs ${'$'}durMs 'Local' ${'$'}true '' ${'$'}mp.Volume
                 } else {
-                    Emit-State '' '' ${'$'}false 0 0 'Local' ${'$'}false '' ${'$'}mp.Volume
+                    Emit-State '' '' '' ${'$'}false 0 0 'Local' ${'$'}false '' ${'$'}mp.Volume
                 }
             } else {
                 ${'$'}sysVol = -1.0
@@ -924,9 +1284,10 @@ public static class AuroraWinAudio {
                     ${'$'}tl = ${'$'}s.GetTimelineProperties()
                     ${'$'}title = if (${'$'}null -ne ${'$'}props) { '' + ${'$'}props.Title } else { '' }
                     ${'$'}artist = if (${'$'}null -ne ${'$'}props) { '' + ${'$'}props.Artist } else { '' }
+                    ${'$'}album = if (${'$'}null -ne ${'$'}props) { '' + ${'$'}props.AlbumTitle } else { '' }
                     ${'$'}playing = (${'$'}null -ne ${'$'}pbInfo -and ${'$'}pbInfo.PlaybackStatus.value__ -eq 4)
-                    ${'$'}rawPosMs = if (${'$'}null -ne ${'$'}tl) { [long]${'$'}tl.Position.TotalMilliseconds } else { 0 }
-                    ${'$'}durMs = if (${'$'}null -ne ${'$'}tl) { [long]${'$'}tl.EndTime.TotalMilliseconds } else { 0 }
+                    ${'$'}rawPosMs = if (${'$'}null -ne ${'$'}tl) { [long]((${'$'}tl.Position - ${'$'}tl.StartTime).TotalMilliseconds) } else { 0 }
+                    ${'$'}durMs = if (${'$'}null -ne ${'$'}tl) { [long]((${'$'}tl.EndTime - ${'$'}tl.StartTime).TotalMilliseconds) } else { 0 }
                     ${'$'}posMs = ${'$'}rawPosMs
                     if (${'$'}playing -and ${'$'}null -ne ${'$'}tl -and ${'$'}tl.LastUpdatedTime.Year -gt 1970) {
                         ${'$'}elapsedMs = ([DateTimeOffset]::UtcNow - ${'$'}tl.LastUpdatedTime).TotalMilliseconds
@@ -952,9 +1313,9 @@ public static class AuroraWinAudio {
                             ${'$'}lastCoverKey = ${'$'}coverKey
                         }
                     }
-                    Emit-State ${'$'}title ${'$'}artist ${'$'}playing ${'$'}posMs ${'$'}durMs ${'$'}srcName (${'$'}title -ne '' -or ${'$'}artist -ne '') ${'$'}coverB64 ${'$'}sysVol
+                    Emit-State ${'$'}title ${'$'}artist ${'$'}album ${'$'}playing ${'$'}posMs ${'$'}durMs ${'$'}srcName (${'$'}title -ne '' -or ${'$'}artist -ne '') ${'$'}coverB64 ${'$'}sysVol
                 } else {
-                    Emit-State '' '' ${'$'}false 0 0 '' ${'$'}false '' ${'$'}sysVol
+                    Emit-State '' '' '' ${'$'}false 0 0 '' ${'$'}false '' ${'$'}sysVol
                 }
             }
 

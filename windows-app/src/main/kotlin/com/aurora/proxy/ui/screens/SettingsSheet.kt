@@ -126,7 +126,7 @@ private data class InstalledApp(
 private var cachedInstalledApps: List<InstalledApp>? = null
 
 private fun extractExeIcon(exePath: String): ImageBitmap? {
-    if (exePath.isBlank()) return null
+    if (!DesktopPlatform.isWindows || exePath.isBlank()) return null
     val file = File(exePath)
     if (!file.exists()) return null
     return runCatching {
@@ -144,6 +144,72 @@ private fun extractExeIcon(exePath: String): ImageBitmap? {
         g.dispose()
         img.toComposeImageBitmap()
     }.getOrNull()
+}
+
+private fun decodeIconFile(file: File): ImageBitmap? {
+    if (!file.isFile || file.length() <= 0L || file.length() > 4_000_000L) return null
+    val lower = file.name.lowercase()
+    if (lower.endsWith(".svg")) {
+        return runCatching {
+            val data = org.jetbrains.skia.Data.makeFromBytes(file.readBytes())
+            val svg = org.jetbrains.skia.svg.SVGDOM(data)
+            val dim = 64
+            svg.setContainerSize(dim.toFloat(), dim.toFloat())
+            val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(dim, dim)
+            svg.render(surface.canvas)
+            val snap = surface.makeImageSnapshot()
+            snap.toComposeImageBitmap()
+        }.getOrNull()
+    }
+    return runCatching {
+        org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
+    }.getOrNull()
+}
+
+private fun loadLinuxAppIcon(iconName: String): ImageBitmap? {
+    val clean = iconName.trim()
+    if (clean.isBlank()) return null
+    if (clean.startsWith("/")) {
+        return decodeIconFile(File(clean))
+    }
+    val home = System.getProperty("user.home").orEmpty()
+    val themeBases = listOf(
+        File(home, ".local/share/icons/hicolor"),
+        File("/usr/share/icons/hicolor"),
+        File("/usr/share/icons/Papirus"),
+        File("/usr/share/icons/Adwaita"),
+        File("/usr/share/icons/breeze"),
+        File("/usr/share/icons/breeze-dark")
+    )
+    val sizes = listOf("64x64", "48x48", "128x128", "256x256", "32x32", "scalable")
+    val categories = listOf("apps", "categories", "places", "mimetypes")
+    val exts = listOf(".png", ".svg", ".webp", ".jpg")
+    for (base in themeBases) {
+        if (!base.isDirectory) continue
+        for (sz in sizes) {
+            for (cat in categories) {
+                val dir = File(base, "$sz/$cat")
+                if (!dir.isDirectory) continue
+                for (ext in exts) {
+                    val f = File(dir, if (clean.endsWith(ext, ignoreCase = true)) clean else "$clean$ext")
+                    if (f.isFile) {
+                        decodeIconFile(f)?.let { return it }
+                    }
+                }
+            }
+        }
+    }
+    val pixmaps = listOf(File("/usr/share/pixmaps"), File(home, ".local/share/icons"))
+    for (dir in pixmaps) {
+        if (!dir.isDirectory) continue
+        for (ext in exts) {
+            val f = File(dir, if (clean.endsWith(ext, ignoreCase = true)) clean else "$clean$ext")
+            if (f.isFile) {
+                decodeIconFile(f)?.let { return it }
+            }
+        }
+    }
+    return null
 }
 
 private data class SettingsCatalogState(
@@ -396,15 +462,6 @@ private fun SettingsMainPage(
                     checked = visualConfig.showMascot,
                     onCheckedChange = {
                         onVisualConfigChange(visualConfig.copy(showMascot = it))
-                    }
-                )
-                SettingsDivider()
-                SettingsSwitchRow(
-                    title = strings.hapticsTitle,
-                    subtitle = strings.hapticsSub,
-                    checked = visualConfig.hapticsEnabled,
-                    onCheckedChange = {
-                        onVisualConfigChange(visualConfig.copy(hapticsEnabled = it))
                     }
                 )
                 SettingsDivider()
@@ -1068,7 +1125,7 @@ private fun SplitTunnelPage(
                 InstalledApp(
                     packageName = entry.exeName,
                     label = entry.label,
-                    icon = extractExeIcon(entry.exePath)
+                    icon = if (DesktopPlatform.isLinux) loadLinuxAppIcon(entry.iconName) else extractExeIcon(entry.exePath)
                 )
             }.also { if (it.isNotEmpty()) cachedInstalledApps = it }
         }

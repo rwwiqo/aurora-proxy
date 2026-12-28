@@ -30,9 +30,17 @@ class DesktopContext private constructor() {
 }
 
 object DesktopPlatform {
+    val isWindows: Boolean = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("win")
+    val isLinux: Boolean = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("linux")
+
     val dataDir: File by lazy {
-        val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
-        val base = if (appData != null) File(appData, "AuroraProxy") else File(System.getProperty("user.home"), ".aurora-proxy")
+        val base = if (isWindows) {
+            val appData = System.getenv("APPDATA")?.takeIf { it.isNotBlank() }
+            if (appData != null) File(appData, "AuroraProxy") else File(System.getProperty("user.home"), ".aurora-proxy")
+        } else {
+            val xdg = System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }
+            if (xdg != null) File(xdg, "aurora-proxy") else File(System.getProperty("user.home"), ".config/aurora-proxy")
+        }
         base.mkdirs()
         base
     }
@@ -71,12 +79,18 @@ object DesktopPlatform {
     }.getOrNull()
 
     fun openUrl(url: String): Boolean = runCatching {
+        if (isLinux) {
+            val p = runCatching { ProcessBuilder("xdg-open", url).start() }.getOrNull()
+            if (p != null) return true
+        }
         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
             Desktop.getDesktop().browse(URI(url))
             true
-        } else {
+        } else if (isWindows) {
             ProcessBuilder("cmd", "/c", "start", "", url).start()
             true
+        } else {
+            false
         }
     }.getOrDefault(false)
 
@@ -86,7 +100,19 @@ object DesktopPlatform {
     }
 
     fun machineId(): String {
-        val raw = "${System.getProperty("user.name")}_${System.getenv("COMPUTERNAME") ?: "win"}_${dataDir.absolutePath}"
+        if (isLinux) {
+            val linuxId = listOf("/etc/machine-id", "/var/lib/dbus/machine-id")
+                .asSequence()
+                .map { File(it) }
+                .firstOrNull { it.exists() && it.canRead() }
+                ?.let { runCatching { it.readText(Charsets.UTF_8).trim() }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }
+            if (linuxId != null) {
+                return "${System.getProperty("user.name")}_$linuxId".hashCode().toUInt().toString(16)
+            }
+        }
+        val host = System.getenv("COMPUTERNAME") ?: System.getenv("HOSTNAME") ?: if (isLinux) "linux" else "win"
+        val raw = "${System.getProperty("user.name")}_${host}_${dataDir.absolutePath}"
         return raw.hashCode().toUInt().toString(16)
     }
 
@@ -97,56 +123,120 @@ object DesktopPlatform {
         if (!forceRefresh) {
             cachedWindowsApps?.let { return it }
         }
+        if (isLinux) {
+            return loadInstalledLinuxApps()
+        }
         val script = """
             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            ${'$'}ErrorActionPreference = 'SilentlyContinue'
             ${'$'}winDir = [Environment]::GetFolderPath('Windows').ToLowerInvariant()
             ${'$'}sh = New-Object -ComObject WScript.Shell
-            ${'$'}dirs = @("${'$'}env:APPDATA\Microsoft\Windows\Start Menu\Programs", "${'$'}env:ProgramData\Microsoft\Windows\Start Menu\Programs")
+            ${'$'}dirs = @(
+                "${'$'}env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+                "${'$'}env:ProgramData\Microsoft\Windows\Start Menu\Programs",
+                [Environment]::GetFolderPath('Desktop'),
+                [Environment]::GetFolderPath('CommonDesktopDirectory')
+            )
             foreach (${'$'}d in ${'$'}dirs) {
-                if (-not (Test-Path ${'$'}d)) { continue }
-                Get-ChildItem -Path ${'$'}d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                if (-not ${'$'}d -or -not (Test-Path -LiteralPath ${'$'}d)) { continue }
+                Get-ChildItem -LiteralPath ${'$'}d -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
                     try {
                         ${'$'}sc = ${'$'}sh.CreateShortcut(${'$'}_.FullName)
                         ${'$'}t = ${'$'}sc.TargetPath
                         if (-not ${'$'}t) { return }
                         if (${'$'}t.ToLowerInvariant().EndsWith('\update.exe') -and ${'$'}sc.Arguments -match '--processStart\s+"?([^"\s]+)"?') {
                             ${'$'}realName = ${'$'}Matches[1]
-                            ${'$'}found = Get-ChildItem -Path (Split-Path ${'$'}t) -Filter ${'$'}realName -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+                            ${'$'}found = Get-ChildItem -LiteralPath (Split-Path ${'$'}t) -Filter ${'$'}realName -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
                             if (${'$'}found) { ${'$'}t = ${'$'}found }
                         }
-                        if (${'$'}t.ToLowerInvariant().EndsWith('.exe') -and -not ${'$'}t.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path ${'$'}t)) {
+                        if (${'$'}t.ToLowerInvariant().EndsWith('.exe') -and -not ${'$'}t.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path -LiteralPath ${'$'}t)) {
                             Write-Output ("LNK`t" + ${'$'}_.BaseName + "`t" + ${'$'}t)
                         }
                     } catch {}
                 }
             }
-            Get-Process -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.MainWindowHandle -ne 0 -and ${'$'}_.Path } | ForEach-Object {
-                ${'$'}p = ${'$'}_.Path
-                if (-not ${'$'}p.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path ${'$'}p)) {
-                    ${'$'}desc = ${'$'}_.MainModule.FileVersionInfo.FileDescription
-                    if (-not ${'$'}desc) { ${'$'}desc = ${'$'}_.ProcessName }
-                    Write-Output ("PROC`t" + ${'$'}desc + "`t" + ${'$'}p)
+            ${'$'}regKeys = @(
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+            )
+            foreach (${'$'}rk in ${'$'}regKeys) {
+                Get-ItemProperty -Path ${'$'}rk -ErrorAction SilentlyContinue | ForEach-Object {
+                    try {
+                        ${'$'}dn = ('' + ${'$'}_.DisplayName).Trim()
+                        if (-not ${'$'}dn) { return }
+                        ${'$'}exe = ''
+                        ${'$'}di = ('' + ${'$'}_.DisplayIcon).Trim()
+                        if (${'$'}di) {
+                            ${'$'}di = (${'$'}di -split ',')[0].Trim().Trim('"')
+                            if (${'$'}di.ToLowerInvariant().EndsWith('.exe') -and (Test-Path -LiteralPath ${'$'}di)) {
+                                ${'$'}exe = ${'$'}di
+                            }
+                        }
+                        if (-not ${'$'}exe) {
+                            ${'$'}loc = ('' + ${'$'}_.InstallLocation).Trim().Trim('"')
+                            if (${'$'}loc -and (Test-Path -LiteralPath ${'$'}loc)) {
+                                ${'$'}cand = Get-ChildItem -LiteralPath ${'$'}loc -Filter '*.exe' -File -ErrorAction SilentlyContinue |
+                                    Where-Object { ${'$'}_.Name -notmatch '^(unins|setup|install|update|crash|helper)' } |
+                                    Sort-Object Length -Descending |
+                                    Select-Object -First 1 -ExpandProperty FullName
+                                if (${'$'}cand) { ${'$'}exe = ${'$'}cand }
+                            }
+                        }
+                        if (${'$'}exe -and -not ${'$'}exe.ToLowerInvariant().StartsWith(${'$'}winDir)) {
+                            Write-Output ("REG`t" + ${'$'}dn + "`t" + ${'$'}exe)
+                        }
+                    } catch {}
                 }
+            }
+            ${'$'}appPathKeys = @(
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\*',
+                'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\*'
+            )
+            foreach (${'$'}apk in ${'$'}appPathKeys) {
+                Get-ItemProperty -Path ${'$'}apk -ErrorAction SilentlyContinue | ForEach-Object {
+                    try {
+                        ${'$'}p = ('' + ${'$'}_.'(default)').Trim().Trim('"')
+                        if (${'$'}p -and ${'$'}p.ToLowerInvariant().EndsWith('.exe') -and -not ${'$'}p.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path -LiteralPath ${'$'}p)) {
+                            ${'$'}bn = [System.IO.Path]::GetFileNameWithoutExtension(${'$'}p)
+                            Write-Output ("APP`t" + ${'$'}bn + "`t" + ${'$'}p)
+                        }
+                    } catch {}
+                }
+            }
+            Get-Process -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.Path } | ForEach-Object {
+                try {
+                    ${'$'}p = ${'$'}_.Path
+                    if (-not ${'$'}p.ToLowerInvariant().StartsWith(${'$'}winDir) -and (Test-Path -LiteralPath ${'$'}p)) {
+                        ${'$'}desc = ${'$'}_.MainModule.FileVersionInfo.FileDescription
+                        if (-not ${'$'}desc) { ${'$'}desc = ${'$'}_.ProcessName }
+                        Write-Output ("PROC`t" + ${'$'}desc + "`t" + ${'$'}p)
+                    }
+                } catch {}
             }
         """.trimIndent()
 
         val skipExeRegex = Regex(
-            """^(unins|uninstall|setup|install|updater|update|crash|helper|maintenance|redist|vcredist|aurora proxy).*""",
+            """^(unins|uninstall|setup|install|updater|update|crash|helper|maintenance|redist|vcredist|aurora proxy|sing-box|conhost|powershell|cmd|wscript|cscript|rundll32|svchost|msiexec|java|javaw).*""",
             RegexOption.IGNORE_CASE
         )
         val byExe = LinkedHashMap<String, WindowsAppEntry>()
         runCatching {
+            val scriptFile = File(dataDir, "aurora-scan-apps.ps1")
+            scriptFile.writeText(script, Charsets.UTF_8)
             val proc = ProcessBuilder(
                 "powershell.exe",
                 "-NoProfile",
                 "-NonInteractive",
                 "-WindowStyle",
                 "Hidden",
-                "-Command",
-                script
-            ).redirectErrorStream(false).start()
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                scriptFile.absolutePath
+            ).redirectErrorStream(true).start()
             val lines = proc.inputStream.bufferedReader(Charsets.UTF_8).readLines()
-            proc.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)
+            proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
             if (proc.isAlive) proc.destroyForcibly()
 
             for (line in lines) {
@@ -163,7 +253,9 @@ object DesktopPlatform {
                 val key = exeName.lowercase(Locale.ROOT)
                 val label = rawLabel.ifBlank { baseName }
                 val existing = byExe[key]
-                if (existing == null || (kind == "LNK" && existing.label.equals(baseName, ignoreCase = true))) {
+                val preferNew = existing == null ||
+                    ((kind == "LNK" || kind == "REG") && existing.label.equals(baseName, ignoreCase = true) && !label.equals(baseName, ignoreCase = true))
+                if (preferNew) {
                     byExe[key] = WindowsAppEntry(exeName = exeName, label = label, exePath = exePath)
                 }
             }
@@ -174,12 +266,69 @@ object DesktopPlatform {
         }
         return sorted
     }
+
+    private fun loadInstalledLinuxApps(): List<WindowsAppEntry> {
+        val byBin = LinkedHashMap<String, WindowsAppEntry>()
+        val dirs = listOf(
+            File("/usr/share/applications"),
+            File("/usr/local/share/applications"),
+            File(System.getProperty("user.home"), ".local/share/applications")
+        )
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".desktop") }?.forEach { file ->
+                runCatching {
+                    var inDesktopEntry = false
+                    var name = ""
+                    var execLine = ""
+                    var iconName = ""
+                    var noDisplay = false
+                    for (raw in file.readLines(Charsets.UTF_8)) {
+                        val line = raw.trim()
+                        if (line.startsWith("[")) {
+                            inDesktopEntry = (line == "[Desktop Entry]")
+                            continue
+                        }
+                        if (!inDesktopEntry) continue
+                        when {
+                            line.startsWith("NoDisplay=") -> noDisplay = line.substringAfter('=').equals("true", ignoreCase = true)
+                            line.startsWith("Name=") && name.isEmpty() -> name = line.substringAfter('=').trim()
+                            line.startsWith("Exec=") && execLine.isEmpty() -> execLine = line.substringAfter('=').trim()
+                            line.startsWith("Icon=") && iconName.isEmpty() -> iconName = line.substringAfter('=').trim()
+                        }
+                    }
+                    if (noDisplay || execLine.isBlank()) return@runCatching
+                    val tokens = execLine.split(Regex("\\s+")).filter { it.isNotBlank() }
+                    val cmd = tokens.firstOrNull { !it.contains('=') && it != "env" && it != "flatpak" }
+                        ?.trim('"', '\'')
+                        ?: return@runCatching
+                    val binName = File(cmd).name
+                    if (binName.isBlank() || binName.equals("aurora-proxy", ignoreCase = true)) return@runCatching
+                    val key = binName.lowercase(Locale.ROOT)
+                    if (!byBin.containsKey(key)) {
+                        byBin[key] = WindowsAppEntry(
+                            exeName = binName,
+                            label = name.ifBlank { binName },
+                            exePath = cmd,
+                            iconName = iconName
+                        )
+                    }
+                }
+            }
+        }
+        val sorted = byBin.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+        if (sorted.isNotEmpty()) {
+            cachedWindowsApps = sorted
+        }
+        return sorted
+    }
 }
 
 data class WindowsAppEntry(
     val exeName: String,
     val label: String,
-    val exePath: String
+    val exePath: String,
+    val iconName: String = ""
 )
 
 class AppPrefs(name: String) {
@@ -194,7 +343,24 @@ class AppPrefs(name: String) {
     }
 
     private fun persist() {
-        runCatching { file.writeText(json.toString(), Charsets.UTF_8) }
+        runCatching {
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(json.toString(), Charsets.UTF_8)
+            try {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: Exception) {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        }
     }
 
     fun getString(key: String, def: String? = null): String? = synchronized(lock) {

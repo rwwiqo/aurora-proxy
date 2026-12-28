@@ -778,11 +778,16 @@ object VpnManager {
 
     private fun decodeBase64Any(text: String): String? {
         val compact = text.filterNot { it.isWhitespace() }
+        val padded = when (compact.length % 4) {
+            2 -> "$compact=="
+            3 -> "$compact="
+            else -> compact
+        }
         return runCatching {
-            val bytes = if (compact.contains('-') || compact.contains('_')) {
-                Base64.getUrlDecoder().decode(compact)
+            val bytes = if (padded.contains('-') || padded.contains('_')) {
+                Base64.getUrlDecoder().decode(padded)
             } else {
-                Base64.getDecoder().decode(compact)
+                Base64.getDecoder().decode(padded)
             }
             String(bytes, StandardCharsets.UTF_8)
         }.getOrNull()

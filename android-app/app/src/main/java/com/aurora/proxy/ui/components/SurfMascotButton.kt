@@ -581,6 +581,8 @@ fun SurfMascotButton(
     LaunchedEffect(isConnected) {
         if (isConnected) {
             wasConnected = 1
+            fxJobs[2]?.cancel()
+            disconnectWave.snapTo(0f)
             if (config.hapticsEnabled) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             }
@@ -636,9 +638,12 @@ fun SurfMascotButton(
             fxJobs[1] = scope.launch { triggerSnowBurst() }
             fxJobs[2]?.cancel()
             fxJobs[2] = scope.launch {
-                disconnectWave.snapTo(0f)
-                disconnectWave.animateTo(1f, tween(820, easing = CubicBezierEasing(0.18f, 0.88f, 0.30f, 1f)))
-                disconnectWave.snapTo(0f)
+                try {
+                    disconnectWave.snapTo(0f)
+                    disconnectWave.animateTo(1f, tween(820, easing = CubicBezierEasing(0.18f, 0.88f, 0.30f, 1f)))
+                } finally {
+                    disconnectWave.snapTo(0f)
+                }
             }
             fxJobs[0]?.cancel()
             fxJobs[0] = scope.launch {

@@ -45,8 +45,8 @@ sealed interface UpdateStatus {
 
 @Immutable
 data class UpdateUiState(
-    val currentVersionName: String = "0.6.0",
-    val currentVersionCode: Long = 9L,
+    val currentVersionName: String = "1.0.0",
+    val currentVersionCode: Long = 10L,
     val status: UpdateStatus = UpdateStatus.Idle,
     val availableRelease: AppReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
@@ -66,8 +66,8 @@ object AppUpdateManager {
         initialized = true
         _state.update {
             it.copy(
-                currentVersionName = "0.6.0",
-                currentVersionCode = 9L
+                currentVersionName = "1.0.0",
+                currentVersionCode = 10L
             )
         }
     }
@@ -170,7 +170,13 @@ object AppUpdateManager {
             val downloadResult = runCatching {
                 val updatesDir = File(DesktopPlatform.dataDir, "updates").apply { mkdirs() }
                 updatesDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
-                val ext = if (release.apkUrl.endsWith(".msi", ignoreCase = true)) "msi" else "exe"
+                val ext = when {
+                    release.apkUrl.endsWith(".AppImage", ignoreCase = true) -> "AppImage"
+                    release.apkUrl.endsWith(".deb", ignoreCase = true) -> "deb"
+                    release.apkUrl.endsWith(".rpm", ignoreCase = true) -> "rpm"
+                    release.apkUrl.endsWith(".msi", ignoreCase = true) -> "msi"
+                    else -> "exe"
+                }
                 val targetFile = File(updatesDir, "aurora-proxy-${release.versionName}.$ext")
                 val partFile = File(updatesDir, "aurora-proxy-${release.versionName}.$ext.part")
                 downloadFileWithProgress(release.apkUrl, partFile) { progress ->
@@ -199,9 +205,16 @@ object AppUpdateManager {
     private fun launchInstaller(release: AppReleaseInfo, installerFile: File) {
         _state.update { it.copy(status = UpdateStatus.ReadyToInstall(release, installerFile)) }
         runCatching {
-            // Stop sing-box & system proxy so MSI can cleanly replace all files without locks
+            // Stop sing-box & system proxy so installer can cleanly replace all files without locks
             runCatching { com.aurora.proxy.vpn.AuroraVpnService.stopBlocking() }
-            if (installerFile.name.endsWith(".msi", ignoreCase = true)) {
+            if (DesktopPlatform.isLinux) {
+                if (installerFile.name.endsWith(".AppImage", ignoreCase = true)) {
+                    installerFile.setExecutable(true)
+                    ProcessBuilder(installerFile.absolutePath).start()
+                } else {
+                    DesktopPlatform.openUrl(installerFile.parentFile.toURI().toString())
+                }
+            } else if (installerFile.name.endsWith(".msi", ignoreCase = true)) {
                 val currentPid = ProcessHandle.current().pid()
                 val currentExe = ProcessHandle.current().info().command().orElse("")
                 val appExePath = if (currentExe.endsWith("Aurora Proxy.exe", ignoreCase = true) && File(currentExe).exists()) {
@@ -287,9 +300,12 @@ object AppUpdateManager {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name", "")
                 val downloadUrl = asset.optString("browser_download_url", "")
-                if ((name.endsWith(".exe", ignoreCase = true) || name.endsWith(".msi", ignoreCase = true)) &&
-                    downloadUrl.isNotBlank()
-                ) {
+                val matches = if (DesktopPlatform.isLinux) {
+                    name.endsWith(".AppImage", ignoreCase = true) || name.endsWith(".deb", ignoreCase = true)
+                } else {
+                    name.endsWith(".exe", ignoreCase = true) || name.endsWith(".msi", ignoreCase = true)
+                }
+                if (matches && downloadUrl.isNotBlank()) {
                     installerUrl = downloadUrl
                     break
                 }
@@ -359,7 +375,7 @@ object AppUpdateManager {
                 connectTimeout = 15_000
                 readTimeout = if (isBinary) 45_000 else 20_000
                 useCaches = false
-                setRequestProperty("User-Agent", "AuroraProxy-Windows")
+                setRequestProperty("User-Agent", if (DesktopPlatform.isLinux) "AuroraProxy-Linux" else "AuroraProxy-Windows")
                 if (isBinary) {
                     setRequestProperty("Accept", "application/octet-stream, */*")
                     setRequestProperty("Accept-Encoding", "identity")
