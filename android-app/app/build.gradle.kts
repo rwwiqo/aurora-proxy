@@ -20,7 +20,7 @@ android {
     defaultConfig {
         applicationId = "com.aurora.proxy"
         minSdk = 26
-        targetSdk = 37
+        targetSdk = 36
         versionCode = 10
         versionName = "1.0.0"
 
