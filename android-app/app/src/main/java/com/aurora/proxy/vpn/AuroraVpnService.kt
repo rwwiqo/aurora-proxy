@@ -188,34 +188,23 @@ class AuroraVpnService : VpnService(), PlatformInterface {
         }
 
         fun testActiveProxyLatency(
-            url: String = "https://www.gstatic.com/generate_204",
-            timeoutMs: Int = 5000,
-            isRu: Boolean = true
-        ): Result<Int> {
-            if (!isConnected) {
-                return Result.failure(
-                    IllegalStateException(if (isRu) "VPN не подключён" else "VPN is not connected")
-                )
-            }
-            return runCatching {
-                val client = Libbox.newStandaloneCommandClient()
-                val res = client.urlTestOutbound("proxy", url, timeoutMs)
-                val err = res.error
-                if (!err.isNullOrBlank()) {
-                    throw IllegalStateException(err)
-                }
-                val delay = res.delay
-                if (delay <= 0) {
-                    throw IllegalStateException(
-                        if (isRu) "Сервер не ответил (delay=$delay)"
-                        else "Server did not respond (delay=$delay)"
-                    )
-                }
-                delay
-            }
-        }
+         url: String = "https://www.gstatic.com/generate_204",
+         timeoutMs: Int = 5000,
+         isRu: Boolean = true
+     ): Result<Int> {
+         if (!isConnected) {
+             return Result.failure(
+                 IllegalStateException(if (isRu) "VPN не подключён" else "VPN is not connected")
+             )
+         }
+         return Result.failure(
+             UnsupportedOperationException(
+                 if (isRu) "Замер пинга временно отключён"
+                 else "Latency test is temporarily disabled"
+             )
+         )
+     }
     }
-
     private var tunFd: ParcelFileDescriptor? = null
     private var commandServer: CommandServer? = null
     private val serviceLock = Any()
