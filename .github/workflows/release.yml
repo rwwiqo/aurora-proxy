@@ -320,7 +320,7 @@ jobs:
           fi
           yes | "${SDKMANAGER}" --licenses >/dev/null || true
           "${SDKMANAGER}" \
-            "platforms;android-37" \
+            "platforms;android-36" \
             "build-tools;36.0.0" \
             "ndk;${ANDROID_NDK_VERSION}" \
             "cmake;${ANDROID_CMAKE_VERSION}"
