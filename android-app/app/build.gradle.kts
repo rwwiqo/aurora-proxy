@@ -15,7 +15,7 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.aurora.proxy"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.aurora.proxy"
