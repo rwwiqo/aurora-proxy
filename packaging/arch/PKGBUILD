@@ -7,6 +7,8 @@ url="https://github.com/rwwiqo/aurora-proxy"
 license=('custom')
 depends=('glibc' 'zlib' 'libx11' 'libxext' 'libxrender' 'libxtst' 'libxi' 'fontconfig' 'freetype2')
 optdepends=(
+    'polkit: privilege elevation (pkexec) for System Tunnel (TUN) mode'
+    'libcap: setcap support for rootless System Tunnel (TUN) mode'
     'playerctl: MPRIS music player integration'
     'wireplumber: PipeWire volume control (wpctl)'
     'zenity: native file chooser for local audio'

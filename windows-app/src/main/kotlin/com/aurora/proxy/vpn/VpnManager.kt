@@ -1,6 +1,8 @@
 package com.aurora.proxy.vpn
 
+import com.aurora.proxy.data.ConnectionMode
 import com.aurora.proxy.platform.DesktopContext as Context
+import com.aurora.proxy.platform.DesktopPlatform
 import java.util.Base64
 import com.aurora.proxy.jni.AuroraCore
 import org.json.JSONArray
@@ -61,11 +63,13 @@ object VpnManager {
                 host = profile.optString("host"),
                 port = profile.optInt("port")
             )
+            val connectionMode = com.aurora.proxy.data.NetworkRouting.loadConnectionMode(context)
             val splitConfig = com.aurora.proxy.data.NetworkRouting.loadSplit(context)
             val protection = com.aurora.proxy.data.NetworkRouting.loadProtection(context)
-            val configJson = generateSingBoxConfig(profile, splitConfig, protection)
+            val isRu = isRussian(context)
+            val configJson = generateSingBoxConfig(profile, splitConfig, protection, connectionMode)
             
-            AuroraVpnService.appendLog("Generated config for ${profile.optString("name")}: ${configJson.take(240)}...")
+            AuroraVpnService.appendLog("Generated config (${connectionMode.value}) for ${profile.optString("name")}: ${configJson.take(240)}...")
 
             AuroraVpnService.clearError()
             AuroraVpnService.onSessionStarted(context)
@@ -76,9 +80,11 @@ object VpnManager {
                 serverPort = profile.optInt("port"),
                 serverProtocol = profile.optString("protocol"),
                 localPort = LOCAL_PROXY_PORT,
+                connectionMode = connectionMode,
+                isRu = isRu,
             ).getOrThrow()
 
-            Result.success("Подключение запущено")
+            Result.success(if (isRu) "Подключение запущено" else "Connection started")
         } catch (e: Exception) {
             AuroraVpnService.appendLog("Connection failed: ${e.message}")
             Result.failure(e)
@@ -158,7 +164,8 @@ object VpnManager {
     private fun generateSingBoxConfig(
         profile: JSONObject,
         splitConfig: com.aurora.proxy.data.SplitConfig = com.aurora.proxy.data.SplitConfig(),
-        protection: com.aurora.proxy.data.ProtectionConfig = com.aurora.proxy.data.ProtectionConfig()
+        protection: com.aurora.proxy.data.ProtectionConfig = com.aurora.proxy.data.ProtectionConfig(),
+        connectionMode: ConnectionMode = ConnectionMode.default,
     ): String {
         val params = profile.optJSONObject("params") ?: JSONObject()
 
@@ -211,39 +218,73 @@ object VpnManager {
                 if (protection.blockMalware) addAll(com.aurora.proxy.data.NetworkRouting.phishingAndMalwareDomains)
             }.distinct()
 
+            val splitProcesses = splitConfig.packages
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val hasSplitExclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.EXCLUDE && splitProcesses.isNotEmpty()
+            val hasSplitInclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.INCLUDE && splitProcesses.isNotEmpty()
+            val localDomainSuffixes = listOf("local", "lan", "home.arpa", "internal", "localhost")
+
             put("dns", JSONObject().apply {
                 put("servers", JSONArray().apply {
-
                     put(JSONObject().apply {
                         put("tag", "dns-remote")
                         put("type", "tcp")
                         put("server", remoteDnsServer)
                         put("detour", "proxy")
                     })
-
                     put(JSONObject().apply {
                         put("tag", "dns-direct")
+                        put("type", "udp")
+                        put("server", "1.1.1.1")
+                    })
+                    put(JSONObject().apply {
+                        put("tag", "dns-local")
                         put("type", "local")
                     })
                 })
                 put("strategy", "prefer_ipv4")
-                put("final", "dns-remote")
+                put("independent_cache", true)
+                put("final", if (hasSplitInclude) "dns-direct" else "dns-remote")
                 put("rules", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("domain_suffix", JSONArray(localDomainSuffixes))
+                        put("server", "dns-local")
+                    })
                     if (blockedDomains.isNotEmpty()) {
                         put(JSONObject().apply {
                             put("domain_suffix", JSONArray(blockedDomains))
                             put("action", "reject")
                         })
                     }
+                    when {
+                        hasSplitInclude -> {
+                            put(JSONObject().apply {
+                                put("process_name", JSONArray(splitProcesses))
+                                put("server", "dns-remote")
+                            })
+                        }
+                        hasSplitExclude -> {
+                            put(JSONObject().apply {
+                                put("process_name", JSONArray(splitProcesses))
+                                put("server", "dns-direct")
+                            })
+                        }
+                    }
                 })
             })
             put("inbounds", JSONArray().apply {
+                if (connectionMode == ConnectionMode.TUN) {
+                    put(buildDesktopTunInbound())
+                }
                 put(JSONObject().apply {
                     put("type", "mixed")
                     put("tag", "mixed-in")
                     put("listen", "127.0.0.1")
                     put("listen_port", LOCAL_PROXY_PORT)
-                    put("set_system_proxy", true)
+                    // On Linux we manage GNOME/KDE system proxy directly so it never conflicts
+                    // with sing-box or pkexec; in TUN mode system proxy must stay disabled.
+                    put("set_system_proxy", connectionMode == ConnectionMode.SYSTEM_PROXY && DesktopPlatform.isWindows)
                 })
             })
             put("outbounds", JSONArray().apply {
@@ -256,11 +297,6 @@ object VpnManager {
                     put("tag", "direct")
                 })
             })
-            val splitProcesses = splitConfig.packages
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            val hasSplitExclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.EXCLUDE && splitProcesses.isNotEmpty()
-            val hasSplitInclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.INCLUDE && splitProcesses.isNotEmpty()
 
             put("route", JSONObject().apply {
                 if (hasSplitExclude || hasSplitInclude) {
@@ -277,7 +313,7 @@ object VpnManager {
                         put("outbound", "direct")
                     })
                     put(JSONObject().apply {
-                        put("domain_suffix", JSONArray(listOf("local", "lan", "home.arpa", "internal", "localhost")))
+                        put("domain_suffix", JSONArray(localDomainSuffixes))
                         put("outbound", "direct")
                     })
                     if (blockedDomains.isNotEmpty()) {
@@ -340,39 +376,19 @@ object VpnManager {
         return root.toString(2)
     }
 
-    private fun buildAndroidTunInbound(
-        splitConfig: com.aurora.proxy.data.SplitConfig
-    ): JSONObject {
+    private fun buildDesktopTunInbound(): JSONObject {
         return JSONObject().apply {
             put("type", "tun")
             put("tag", "tun-in")
-            put("interface_name", "tun0")
+            put("interface_name", if (DesktopPlatform.isLinux) "aurora0" else "AuroraTUN")
             put("address", JSONArray().apply {
                 put("172.19.0.1/30")
                 put("fdfe:dcba:9876::1/126")
             })
             put("mtu", 1500)
             put("auto_route", true)
-            put("strict_route", false)
-            put("stack", "gvisor")
-
-            if (splitConfig.mode != com.aurora.proxy.data.SplitMode.OFF) {
-                val packages = when {
-                    splitConfig.packages.isNotEmpty() -> splitConfig.packages.toList()
-
-                    splitConfig.mode == com.aurora.proxy.data.SplitMode.INCLUDE ->
-                        listOf("android")
-                    else -> emptyList()
-                }
-                if (packages.isNotEmpty()) {
-                    val key = if (splitConfig.mode == com.aurora.proxy.data.SplitMode.INCLUDE) {
-                        "include_package"
-                    } else {
-                        "exclude_package"
-                    }
-                    put(key, JSONArray(packages))
-                }
-            }
+            put("strict_route", true)
+            put("stack", "mixed")
         }
     }
 

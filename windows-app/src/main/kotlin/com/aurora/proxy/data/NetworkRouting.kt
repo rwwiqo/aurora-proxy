@@ -3,6 +3,18 @@ package com.aurora.proxy.data
 import com.aurora.proxy.platform.AppPrefs
 import com.aurora.proxy.platform.DesktopContext
 
+enum class ConnectionMode(val value: String) {
+    SYSTEM_PROXY("system_proxy"),
+    TUN("tun");
+
+    companion object {
+        val default: ConnectionMode = SYSTEM_PROXY
+
+        fun from(value: String?): ConnectionMode =
+            entries.firstOrNull { it.value == value } ?: default
+    }
+}
+
 enum class SplitMode(val value: String) {
     OFF("off"),
     EXCLUDE("exclude"),
@@ -26,11 +38,23 @@ data class ProtectionConfig(
 object NetworkRouting {
 
     private const val PREFS_NAME = "aurora_routing_prefs"
+    private const val KEY_CONNECTION_MODE = "connection_mode"
     private const val KEY_SPLIT_MODE = "split_mode"
     private const val KEY_SPLIT_PACKAGES = "split_packages"
     private const val KEY_BLOCK_ADS = "protection_block_ads"
     private const val KEY_BLOCK_MALWARE = "protection_block_malware"
     private const val KEY_BLOCKED_TOTAL = "protection_blocked_total"
+
+    fun loadConnectionMode(@Suppress("UNUSED_PARAMETER") context: DesktopContext = DesktopContext.instance): ConnectionMode {
+        val raw = AppPrefs.of(PREFS_NAME).getString(KEY_CONNECTION_MODE, null)
+        return ConnectionMode.from(raw)
+    }
+
+    fun saveConnectionMode(@Suppress("UNUSED_PARAMETER") context: DesktopContext = DesktopContext.instance, mode: ConnectionMode) {
+        AppPrefs.of(PREFS_NAME).edit {
+            putString(KEY_CONNECTION_MODE, mode.value)
+        }
+    }
 
     fun loadBlockedTotal(@Suppress("UNUSED_PARAMETER") context: DesktopContext = DesktopContext.instance): Long {
         return AppPrefs.of(PREFS_NAME).getLong(KEY_BLOCKED_TOTAL, 0L).coerceAtLeast(0L)
