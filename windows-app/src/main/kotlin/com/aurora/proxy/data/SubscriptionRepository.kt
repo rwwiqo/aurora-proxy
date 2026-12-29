@@ -7,6 +7,8 @@ import com.aurora.proxy.jni.AuroraCore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -1748,21 +1750,30 @@ object SubscriptionRepository {
         var lastError: Throwable? = null
         var fallbackHtml: FetchedSubscription? = null
 
-        for (ua in userAgents) {
-            try {
-                val res = fetchSubscriptionWithUserAgent(urlString, ua, hwid, osVersion, deviceModel)
-                val trimmed = res.body.trim()
-                if (trimmed.isEmpty()) {
-                    continue
+        val proxies = buildList<Proxy?> {
+            add(null)
+            if (com.aurora.proxy.vpn.AuroraVpnService.isConnected) {
+                add(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", com.aurora.proxy.vpn.VpnManager.LOCAL_PROXY_PORT)))
+            }
+        }
+
+        for (proxy in proxies) {
+            for (ua in userAgents) {
+                try {
+                    val res = fetchSubscriptionWithUserAgent(urlString, ua, hwid, osVersion, deviceModel, proxy)
+                    val trimmed = res.body.trim()
+                    if (trimmed.isEmpty()) {
+                        continue
+                    }
+                    val isHtml = trimmed.startsWith("<") && trimmed.contains("<html", ignoreCase = true)
+                    if (isHtml && extractProxyUrisFromText(trimmed).isBlank()) {
+                        fallbackHtml = res
+                        continue
+                    }
+                    return res
+                } catch (t: Throwable) {
+                    lastError = t
                 }
-                val isHtml = trimmed.startsWith("<") && trimmed.contains("<html", ignoreCase = true)
-                if (isHtml && extractProxyUrisFromText(trimmed).isBlank()) {
-                    fallbackHtml = res
-                    continue
-                }
-                return res
-            } catch (t: Throwable) {
-                lastError = t
             }
         }
         return fallbackHtml ?: throw (lastError ?: IllegalStateException("Не удалось загрузить подписку"))
@@ -1773,11 +1784,13 @@ object SubscriptionRepository {
         userAgent: String,
         hwid: String,
         osVersion: String,
-        deviceModel: String
+        deviceModel: String,
+        proxy: Proxy? = null
     ): FetchedSubscription {
         var currentUrl = urlString
         repeat(6) {
-            val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val urlObj = URL(currentUrl)
+            val connection = ((if (proxy != null) urlObj.openConnection(proxy) else urlObj.openConnection()) as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 15_000
@@ -1816,7 +1829,7 @@ object SubscriptionRepository {
     }
 
         private fun getDeviceHwid(context: Context): String {
-        val androidId = DesktopPlatform.machineId()?.trim().orEmpty()
+        val androidId = DesktopPlatform.machineId().trim()
         if (androidId.isNotEmpty()) {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest("aurora-proxy:$androidId".toByteArray(StandardCharsets.UTF_8))

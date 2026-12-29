@@ -55,7 +55,13 @@ object AuroraMediaController {
     private var workerProcess: Process? = null
     private var workerWriter: BufferedWriter? = null
     private var linuxPollJob: Job? = null
+    private var linuxVolumeJob: Job? = null
+    @Volatile private var pendingLinuxVolume: Float = -1f
     @Volatile private var activeLinuxPlayer: String? = null
+    @Volatile private var playerctlAvailable: Boolean? = null
+    @Volatile private var linuxVolumeBackend: Int = 0 // 0 = unknown, 1 = wpctl, 2 = pactl, -1 = none
+    private val inFlightArtKeys = HashSet<String>()
+    private val failedArtUrls = HashMap<String, Long>()
     private var sleepTimerJob: Job? = null
     private var lastConfig: AuroraVisualConfig? = null
     private var localVolume: Float = 0.85f
@@ -145,6 +151,8 @@ object AuroraMediaController {
             if (DesktopPlatform.isLinux) {
                 pendingSeekPositionMs = -1L
                 runPlayerctl("play-pause")
+                delay(150L)
+                pollLinuxMpris(readVolume = false)
                 return@launch
             }
             synchronized(lock) {
@@ -171,6 +179,8 @@ object AuroraMediaController {
             if (DesktopPlatform.isLinux) {
                 pendingSeekPositionMs = -1L
                 runPlayerctl("next")
+                delay(150L)
+                pollLinuxMpris(readVolume = false)
                 return@launch
             }
             synchronized(lock) {
@@ -187,6 +197,8 @@ object AuroraMediaController {
             if (DesktopPlatform.isLinux) {
                 pendingSeekPositionMs = -1L
                 runPlayerctl("previous")
+                delay(150L)
+                pollLinuxMpris(readVolume = false)
                 return@launch
             }
             synchronized(lock) {
@@ -264,7 +276,7 @@ object AuroraMediaController {
         _state.update { it.copy(volume = clamped) }
         scope.launch {
             if (DesktopPlatform.isLinux) {
-                setLinuxSystemVolume(clamped)
+                scheduleLinuxVolumeApply(clamped)
                 return@launch
             }
             synchronized(lock) {
@@ -344,20 +356,19 @@ object AuroraMediaController {
         Thread({
             runCatching {
                 if (DesktopPlatform.isLinux) {
-                    val pickedPath = runCmdOutput(
-                        "zenity", "--file-selection",
-                        "--title=Aurora Proxy — Select Audio / MP4",
-                        "--file-filter=Audio | *.mp3 *.mp4 *.m4a *.wav *.flac *.ogg *.opus *.aac"
-                    )?.trim().orEmpty()
-                    if (pickedPath.isNotBlank()) {
-                        val full = File(pickedPath)
-                        if (full.exists()) {
-                            val cleanName = full.nameWithoutExtension
-                            javax.swing.SwingUtilities.invokeLater {
-                                onPicked(full.absolutePath, cleanName)
+                    val nativeResult = runLinuxFilePicker()
+                    if (nativeResult != null) {
+                        if (nativeResult.isNotBlank()) {
+                            val full = File(nativeResult)
+                            if (full.exists()) {
+                                val cleanName = full.nameWithoutExtension
+                                javax.swing.SwingUtilities.invokeLater {
+                                    onPicked(full.absolutePath, cleanName)
+                                }
                             }
-                            return@runCatching
                         }
+                        // User picked a file OR explicitly cancelled the native dialog; don't pop up a second AWT dialog.
+                        return@runCatching
                     }
                 }
                 val dialog = FileDialog(null as Frame?, "Aurora Proxy — Select Audio / MP4", FileDialog.LOAD).apply {
@@ -387,6 +398,40 @@ object AuroraMediaController {
         }
     }
 
+    /**
+     * Runs native Linux file picker (`zenity` or `kdialog`) without a short timeout.
+     * Returns:
+     * - non-empty path if user selected a file
+     * - empty string if the dialog ran and user cancelled
+     * - null if neither zenity nor kdialog is installed
+     */
+    private fun runLinuxFilePicker(): String? {
+        val candidates = listOf(
+            listOf(
+                "zenity", "--file-selection",
+                "--title=Aurora Proxy — Select Audio / MP4",
+                "--file-filter=Audio | *.mp3 *.mp4 *.m4a *.wav *.flac *.ogg *.opus *.aac"
+            ),
+            listOf(
+                "kdialog", "--getopenfilename", System.getProperty("user.home", "."),
+                "*.mp3 *.mp4 *.m4a *.wav *.flac *.ogg *.opus *.aac | Audio"
+            )
+        )
+        for (cmd in candidates) {
+            try {
+                val proc = ProcessBuilder(cmd)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+                val code = proc.waitFor()
+                return if (code == 0) out else ""
+            } catch (_: java.io.IOException) {
+                // Binary not found — try next picker
+            }
+        }
+        return null
+    }
+
     fun shutdown() {
         synchronized(lock) {
             cancelSleepTimerLocked()
@@ -397,6 +442,8 @@ object AuroraMediaController {
     private fun shutdownLocked() {
         linuxPollJob?.cancel()
         linuxPollJob = null
+        linuxVolumeJob?.cancel()
+        linuxVolumeJob = null
         activeLinuxPlayer = null
         runCatching { sendCommandLocked("QUIT") }
         runCatching { workerWriter?.close() }
@@ -412,21 +459,72 @@ object AuroraMediaController {
             while (isActive) {
                 pollLinuxMpris(readVolume = (tick % 3 == 0))
                 tick++
-                delay(if (_state.value.isPlaying) 450L else 1200L)
+                val delayMs = when {
+                    playerctlAvailable == false -> 5000L
+                    _state.value.isPlaying -> 450L
+                    else -> 1200L
+                }
+                delay(delayMs)
             }
         }
     }
 
-    private fun runCmdOutput(vararg cmd: String): String? {
-        return runCatching {
-            val proc = ProcessBuilder(*cmd).redirectErrorStream(false).start()
-            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            if (!proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+    private fun scheduleLinuxVolumeApply(fraction: Float) {
+        pendingLinuxVolume = fraction
+        synchronized(lock) {
+            if (linuxVolumeJob?.isActive == true) return
+            linuxVolumeJob = scope.launch {
+                while (isActive) {
+                    val target = pendingLinuxVolume
+                    if (target < 0f) break
+                    pendingLinuxVolume = -1f
+                    setLinuxSystemVolume(target)
+                    delay(75L)
+                }
+            }
+        }
+    }
+
+    private fun runCmdOutput(vararg cmd: String, timeoutMs: Long = 1800L): String? {
+        return try {
+            val proc = ProcessBuilder(*cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            val outFuture = java.util.concurrent.CompletableFuture.supplyAsync {
+                runCatching { proc.inputStream.bufferedReader(Charsets.UTF_8).readText() }.getOrDefault("")
+            }
+            if (!proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
                 proc.destroyForcibly()
+                outFuture.cancel(true)
                 return null
             }
+            val out = runCatching { outFuture.get(300, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault("")
             if (proc.exitValue() == 0) out else null
-        }.getOrNull()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun runCmdOutputChecked(vararg cmd: String, timeoutMs: Long = 1800L): Pair<Boolean, String?> {
+        return try {
+            val proc = ProcessBuilder(*cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            val outFuture = java.util.concurrent.CompletableFuture.supplyAsync {
+                runCatching { proc.inputStream.bufferedReader(Charsets.UTF_8).readText() }.getOrDefault("")
+            }
+            if (!proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly()
+                outFuture.cancel(true)
+                return true to null
+            }
+            val out = runCatching { outFuture.get(300, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault("")
+            true to (if (proc.exitValue() == 0) out else null)
+        } catch (_: java.io.IOException) {
+            false to null
+        } catch (_: Exception) {
+            true to null
+        }
     }
 
     private fun runPlayerctl(vararg args: String) {
@@ -440,17 +538,32 @@ object AuroraMediaController {
     }
 
     private fun readLinuxSystemVolume(): Float {
-        val wp = runCmdOutput("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")?.trim()
-        if (!wp.isNullOrBlank()) {
-            val match = Regex("""Volume:\s*([0-9]+(?:\.[0-9]+)?)""").find(wp)
-            val v = match?.groupValues?.getOrNull(1)?.toFloatOrNull()
-            if (v != null) return v.coerceIn(0f, 1f)
+        if (linuxVolumeBackend == 0 || linuxVolumeBackend == 1) {
+            val (exists, wpRaw) = runCmdOutputChecked("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+            if (exists) {
+                linuxVolumeBackend = 1
+                val wp = wpRaw?.trim()
+                if (!wp.isNullOrBlank()) {
+                    if (wp.contains("MUTED", ignoreCase = true)) return 0f
+                    val match = Regex("""Volume:\s*([0-9]+(?:\.[0-9]+)?)""").find(wp)
+                    val v = match?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                    if (v != null) return v.coerceIn(0f, 1f)
+                }
+                return -1f
+            }
         }
-        val pa = runCmdOutput("pactl", "get-sink-volume", "@DEFAULT_SINK@")
-        if (!pa.isNullOrBlank()) {
-            val match = Regex("""(\d+)%""").find(pa)
-            val pct = match?.groupValues?.getOrNull(1)?.toIntOrNull()
-            if (pct != null) return (pct / 100f).coerceIn(0f, 1f)
+        if (linuxVolumeBackend == 0 || linuxVolumeBackend == 2) {
+            val (exists, pa) = runCmdOutputChecked("pactl", "get-sink-volume", "@DEFAULT_SINK@")
+            if (exists) {
+                linuxVolumeBackend = 2
+                if (!pa.isNullOrBlank()) {
+                    val match = Regex("""(\d+)%""").find(pa)
+                    val pct = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (pct != null) return (pct / 100f).coerceIn(0f, 1f)
+                }
+                return -1f
+            }
+            if (linuxVolumeBackend == 0) linuxVolumeBackend = -1
         }
         return -1f
     }
@@ -458,12 +571,36 @@ object AuroraMediaController {
     private fun setLinuxSystemVolume(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
         val wpVal = "%.2f".format(java.util.Locale.US, clamped)
-        if (runCmdOutput("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", wpVal) != null) return
-        val pct = (clamped * 100f).toInt().coerceIn(0, 100)
-        runCmdOutput("pactl", "set-sink-volume", "@DEFAULT_SINK@", "${pct}%")
+        if (linuxVolumeBackend == 0 || linuxVolumeBackend == 1) {
+            val (exists, out) = runCmdOutputChecked("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", wpVal)
+            if (exists) {
+                linuxVolumeBackend = 1
+                if (clamped > 0.01f) {
+                    runCmdOutput("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0")
+                }
+                if (out != null) return
+            }
+        }
+        if (linuxVolumeBackend == 0 || linuxVolumeBackend == 2) {
+            val pct = (clamped * 100f).toInt().coerceIn(0, 100)
+            val (exists, _) = runCmdOutputChecked("pactl", "set-sink-volume", "@DEFAULT_SINK@", "${pct}%")
+            if (exists) {
+                linuxVolumeBackend = 2
+                if (clamped > 0.01f) {
+                    runCmdOutput("pactl", "set-sink-mute", "@DEFAULT_SINK@", "0")
+                }
+            }
+        }
     }
 
     private fun isLinuxMusicPlayer(playerName: String, title: String, artist: String): Boolean {
+        val filter = lastConfig?.playerAppFilter?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+        if (filter == "all") return true
+        if (filter.isNotEmpty() && filter != "auto" && filter != "music") {
+            val p = playerName.lowercase(java.util.Locale.ROOT)
+            val friendly = friendlyLinuxPlayerName(playerName).lowercase(java.util.Locale.ROOT)
+            return p.contains(filter) || friendly.contains(filter)
+        }
         val p = playerName.lowercase(java.util.Locale.ROOT)
         if (p.contains("vlc") || p.contains("mpv") || p.contains("celluloid") || p.contains("totem") || p.contains("haruna")) {
             return false
@@ -498,7 +635,10 @@ object AuroraMediaController {
         return runCatching {
             val bytes = when {
                 artUrl.startsWith("file://", ignoreCase = true) -> {
-                    val f = File(java.net.URI(artUrl))
+                    val f = runCatching { File(java.net.URI(artUrl)) }.getOrElse {
+                        val decoded = java.net.URLDecoder.decode(artUrl.removePrefix("file://"), "UTF-8")
+                        File(decoded)
+                    }
                     if (f.exists() && f.length() in 1..4_500_000) f.readBytes() else null
                 }
                 artUrl.startsWith("http://", ignoreCase = true) || artUrl.startsWith("https://", ignoreCase = true) -> {
@@ -525,6 +665,36 @@ object AuroraMediaController {
         }.getOrNull()
     }
 
+    private fun requestLinuxArtAsync(coverKey: String, artUrl: String) {
+        if (artUrl.isBlank()) return
+        val now = System.currentTimeMillis()
+        val shouldStart = synchronized(lock) {
+            if (coverCache.containsKey(coverKey)) return@synchronized false
+            if (coverKey in inFlightArtKeys) return@synchronized false
+            val failedAt = failedArtUrls[artUrl]
+            if (failedAt != null && now - failedAt < 30_000L) return@synchronized false
+            inFlightArtKeys.add(coverKey)
+            true
+        }
+        if (!shouldStart) return
+        scope.launch {
+            val loaded = loadLinuxArt(artUrl)
+            synchronized(lock) {
+                inFlightArtKeys.remove(coverKey)
+                if (loaded != null) {
+                    coverCache[coverKey] = loaded
+                    failedArtUrls.remove(artUrl)
+                } else {
+                    if (failedArtUrls.size > 64) failedArtUrls.clear()
+                    failedArtUrls[artUrl] = System.currentTimeMillis()
+                }
+            }
+            if (loaded != null && lastTrackKey == coverKey) {
+                _state.update { it.copy(coverBitmap = loaded) }
+            }
+        }
+    }
+
     private fun pollLinuxMpris(readVolume: Boolean) {
         val nowMs = System.currentTimeMillis()
         val sysVol = if (readVolume) readLinuxSystemVolume() else -1f
@@ -537,7 +707,9 @@ object AuroraMediaController {
             lastReportedVolume
         }
 
-        val players = runCmdOutput("playerctl", "--list-all")
+        val (hasPlayerctl, listRaw) = runCmdOutputChecked("playerctl", "--list-all")
+        playerctlAvailable = hasPlayerctl
+        val players = listRaw
             ?.lines()
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
@@ -569,16 +741,17 @@ object AuroraMediaController {
 
         val fmt = "{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{xesam:album}}\t{{mpris:length}}\t{{position}}\t{{mpris:artUrl}}"
         val candidates = players.mapNotNull { player ->
-            val raw = runCmdOutput("playerctl", "-p", player, "metadata", "--format", fmt)?.trim()
+            val raw = runCmdOutput("playerctl", "-p", player, "metadata", "--format", fmt)
+                ?.trimEnd('\r', '\n')
                 ?: return@mapNotNull null
             val parts = raw.split('\t')
-            val status = parts.getOrNull(0).orEmpty()
-            val title = parts.getOrNull(1).orEmpty()
-            val artist = parts.getOrNull(2).orEmpty()
-            val album = parts.getOrNull(3).orEmpty()
-            val durUs = parts.getOrNull(4)?.toLongOrNull() ?: 0L
-            val posUs = parts.getOrNull(5)?.toLongOrNull() ?: 0L
-            val artUrl = parts.getOrNull(6).orEmpty()
+            val status = parts.getOrNull(0).orEmpty().trim()
+            val title = parts.getOrNull(1).orEmpty().trim()
+            val artist = parts.getOrNull(2).orEmpty().trim()
+            val album = parts.getOrNull(3).orEmpty().trim()
+            val durUs = parts.getOrNull(4)?.trim()?.toLongOrNull() ?: 0L
+            val posUs = parts.getOrNull(5)?.trim()?.toLongOrNull() ?: 0L
+            val artUrl = parts.getOrNull(6).orEmpty().trim()
             if (!isLinuxMusicPlayer(player, title, artist)) return@mapNotNull null
             LinuxSession(
                 player = player,
@@ -619,9 +792,18 @@ object AuroraMediaController {
         }
 
         val cachedCover = synchronized(lock) { coverCache[coverKey] }
-        val bmp = cachedCover ?: if (chosen.artUrl.isNotBlank()) {
-            loadLinuxArt(chosen.artUrl)?.also { loaded ->
-                synchronized(lock) { coverCache[coverKey] = loaded }
+        val bmp = if (cachedCover != null) {
+            cachedCover
+        } else if (chosen.artUrl.isNotBlank()) {
+            val isRemote = chosen.artUrl.startsWith("http://", ignoreCase = true) ||
+                chosen.artUrl.startsWith("https://", ignoreCase = true)
+            if (isRemote) {
+                requestLinuxArtAsync(coverKey, chosen.artUrl)
+                null
+            } else {
+                loadLinuxArt(chosen.artUrl)?.also { loaded ->
+                    synchronized(lock) { coverCache[coverKey] = loaded }
+                }
             }
         } else null
 

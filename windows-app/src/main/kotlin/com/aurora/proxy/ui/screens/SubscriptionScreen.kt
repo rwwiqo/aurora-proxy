@@ -38,9 +38,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.aurora.proxy.platform.DesktopPlatform
 import com.aurora.proxy.platform.LocalContext
-import java.awt.Toolkit
-import java.awt.datatransfer.DataFlavor
+import java.util.concurrent.TimeUnit
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,21 +113,19 @@ fun SubscriptionScreen(
     }
 
     fun importFromClipboard() {
-        val clipText = runCatching {
-            val cb = Toolkit.getDefaultToolkit().systemClipboard
-            if (cb.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
-                (cb.getData(DataFlavor.stringFlavor) as? String)?.trim().orEmpty()
-            } else {
-                ""
+        if (isLoading) return
+        scope.launch {
+            val clipText = withContext(Dispatchers.IO) {
+                readClipboardTextSafe()
             }
-        }.getOrDefault("")
-        if (clipText.isEmpty()) {
-            errorMessage = strings.clipboardEmpty
-            successMessage = null
-            return
+            if (clipText.isEmpty()) {
+                errorMessage = strings.clipboardEmpty
+                successMessage = null
+                return@launch
+            }
+            inputText = clipText
+            submit(rawOverride = clipText)
         }
-        inputText = clipText
-        submit(rawOverride = clipText)
     }
 
     fun refreshOne(url: String) {
@@ -436,4 +434,35 @@ fun SubscriptionScreen(
             Spacer(Modifier.height(20.dp))
         }
     }
+}
+
+private fun readClipboardTextSafe(): String {
+    val awtText = DesktopPlatform.readFromClipboard()?.trim().orEmpty()
+    if (awtText.isNotEmpty()) return awtText
+    if (!DesktopPlatform.isLinux) return ""
+
+    val commands = buildList {
+        if (!System.getenv("WAYLAND_DISPLAY").isNullOrBlank()) {
+            add(listOf("wl-paste", "--no-newline"))
+        }
+        add(listOf("xclip", "-o", "-selection", "clipboard"))
+        add(listOf("xsel", "-ob"))
+    }
+    for (cmd in commands) {
+        val output = runCatching {
+            val proc = ProcessBuilder(cmd).redirectErrorStream(false).start()
+            val text = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }.trim()
+            val finished = proc.waitFor(1500, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                ""
+            } else if (proc.exitValue() == 0) {
+                text
+            } else {
+                ""
+            }
+        }.getOrDefault("")
+        if (output.isNotEmpty()) return output
+    }
+    return ""
 }

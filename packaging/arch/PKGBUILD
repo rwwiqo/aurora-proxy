@@ -16,17 +16,30 @@ optdepends=(
 options=('!strip' '!debug')
 
 package() {
-    local app_src="${AURORA_APP_DIR:-$startdir/../../windows-app/build/compose/binaries/main/app/Aurora Proxy}"
+    local app_root="$startdir/../../windows-app/build/compose/binaries/main/app"
+    local app_src="${AURORA_APP_DIR:-}"
+    if [ -z "$app_src" ]; then
+        if [ -d "$app_root/aurora-proxy" ]; then
+            app_src="$app_root/aurora-proxy"
+        else
+            app_src="$app_root/Aurora Proxy"
+        fi
+    fi
     local icon_src="${AURORA_ICON_FILE:-$startdir/../../windows-app/src/main/resources/aurora-proxy.png}"
 
     install -dm755 "$pkgdir/opt/aurora-proxy"
     cp -a "$app_src/." "$pkgdir/opt/aurora-proxy/"
 
+    local bin_name="Aurora Proxy"
+    if [ -x "$pkgdir/opt/aurora-proxy/bin/aurora-proxy" ]; then
+        bin_name="aurora-proxy"
+    fi
+
     install -dm755 "$pkgdir/usr/bin"
-    cat > "$pkgdir/usr/bin/aurora-proxy" <<'EOF'
+    cat > "$pkgdir/usr/bin/aurora-proxy" <<EOF
 #!/usr/bin/env bash
 export _JAVA_AWT_WM_NONREPARENTING=1
-exec "/opt/aurora-proxy/bin/Aurora Proxy" "$@"
+exec "/opt/aurora-proxy/bin/$bin_name" "\$@"
 EOF
     chmod 755 "$pkgdir/usr/bin/aurora-proxy"
 

@@ -35,17 +35,39 @@ object AuroraCore {
         val resourceBytes = AuroraCore::class.java.getResourceAsStream("/native/$resourceName")
             ?.use { it.readBytes() }
 
+        val expectedStamp = if (resourceBytes != null) {
+            val crc = java.util.zip.CRC32().apply { update(resourceBytes) }.value
+            "$expectedVer:${resourceBytes.size}:$crc"
+        } else {
+            expectedVer
+        }
+
         val needExtract = resourceBytes != null && (
             !outFile.exists() ||
                 outFile.length() != resourceBytes.size.toLong() ||
-                runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
+                runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedStamp
             )
 
         var targetFile = outFile
         if (needExtract && resourceBytes != null) {
             val extracted = runCatching {
-                outFile.writeBytes(resourceBytes)
-                runCatching { stampFile.writeText(expectedVer, Charsets.UTF_8) }
+                val tmpFile = File(DesktopPlatform.binDir, "$versionedName.tmp.${ProcessHandle.current().pid()}")
+                tmpFile.writeBytes(resourceBytes)
+                try {
+                    java.nio.file.Files.move(
+                        tmpFile.toPath(),
+                        outFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: Exception) {
+                    java.nio.file.Files.move(
+                        tmpFile.toPath(),
+                        outFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+                runCatching { stampFile.writeText(expectedStamp, Charsets.UTF_8) }
                 true
             }.getOrDefault(false)
             if (!extracted) {

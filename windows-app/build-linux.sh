@@ -32,7 +32,11 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     ./gradlew packageDeb
 else
     echo "==> 4. Skipping .deb (dpkg-deb not installed). Portable bundle ready at:"
-    echo "       $APP_DIR/build/compose/binaries/main/app/aurora-proxy/"
+    if [ -d "$APP_DIR/build/compose/binaries/main/app/aurora-proxy" ]; then
+        echo "       $APP_DIR/build/compose/binaries/main/app/aurora-proxy/"
+    else
+        echo "       $APP_DIR/build/compose/binaries/main/app/Aurora Proxy/"
+    fi
 fi
 
 echo "==> Done!"

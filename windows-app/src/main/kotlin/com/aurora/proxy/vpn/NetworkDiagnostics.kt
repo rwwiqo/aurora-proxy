@@ -70,11 +70,11 @@ object NetworkDiagnostics {
 
     suspend fun run(context: DesktopContext, isRu: Boolean): NetworkDiagnosticsReport = withContext(Dispatchers.IO) {
         val connected = AuroraVpnService.isConnected
-        val mode = NetworkRouting.loadConnectionMode(context)
+        val mode = if (connected) AuroraVpnService.currentConnectionMode else NetworkRouting.loadConnectionMode(context)
         val serverName = AuroraVpnService.activeServerNameFlow.value
 
         val activeProxy: Proxy? = if (connected && mode == ConnectionMode.SYSTEM_PROXY) {
-            Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", VpnManager.LOCAL_PROXY_PORT))
+            Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", VpnManager.LOCAL_PROXY_PORT))
         } else {
             null
         }
@@ -161,12 +161,12 @@ object NetworkDiagnostics {
     }
 
     private fun probeEndpoint(name: String, url: String, proxy: Proxy?, isRu: Boolean): EndpointProbe {
-        val start = System.currentTimeMillis()
+        val start = System.nanoTime()
         return try {
             val conn = openConnection(url, proxy, timeoutMs = 5500)
             try {
                 val code = conn.responseCode
-                val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+                val elapsed = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
                 if (code in 200..399) {
                     EndpointProbe(name = name, ok = true, latencyMs = elapsed, detail = "HTTP $code")
                 } else {
@@ -183,9 +183,9 @@ object NetworkDiagnostics {
 
     private fun runDnsCheck(isRu: Boolean): Pair<Boolean, String> {
         return try {
-            val start = System.currentTimeMillis()
+            val start = System.nanoTime()
             val addrs = InetAddress.getAllByName("one.one.one.one")
-            val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+            val elapsed = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
             val ip = addrs.firstOrNull()?.hostAddress ?: "—"
             val ok = addrs.isNotEmpty()
             val label = if (isRu) "Резолв OK ($ip · ${elapsed} мс)" else "Resolve OK ($ip · ${elapsed} ms)"
@@ -209,7 +209,8 @@ object NetworkDiagnostics {
 
     private fun openConnection(url: String, proxy: Proxy?, timeoutMs: Int): HttpURLConnection {
         val u = URI(url).toURL()
-        val conn = (if (proxy != null) u.openConnection(proxy) else u.openConnection()) as HttpURLConnection
+        val effectiveProxy = proxy ?: Proxy.NO_PROXY
+        val conn = u.openConnection(effectiveProxy) as HttpURLConnection
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
         conn.instanceFollowRedirects = true

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -72,6 +73,7 @@ import com.aurora.proxy.ui.screens.UpdateAvailableDialog
 import com.aurora.proxy.ui.theme.AuroraProxyTheme
 import com.aurora.proxy.ui.theme.AuroraVisualConfig
 import com.aurora.proxy.ui.theme.LocalAuroraPalette
+import com.aurora.proxy.ui.theme.LocalWindowActive
 import com.aurora.proxy.update.AppUpdateManager
 import com.aurora.proxy.vpn.AuroraVpnService
 import com.aurora.proxy.vpn.VpnManager
@@ -79,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private object SingleInstance {
     private var lockFileChannel: java.nio.channels.FileChannel? = null
@@ -112,12 +115,23 @@ private object SingleInstance {
     private fun notifyExisting(portFile: java.io.File) {
         runCatching {
             val port = portFile.readText(Charsets.UTF_8).trim().toIntOrNull() ?: return
-            java.net.Socket(java.net.InetAddress.getLoopbackAddress(), port).use { sock ->
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port), 1000)
                 sock.soTimeout = 1500
                 sock.getOutputStream().write("SHOW\n".toByteArray(Charsets.UTF_8))
                 sock.getOutputStream().flush()
             }
         }
+    }
+
+    fun release() {
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        runCatching { fileLock?.release() }
+        fileLock = null
+        runCatching { lockFileChannel?.close() }
+        lockFileChannel = null
+        runCatching { java.io.File(DesktopPlatform.dataDir, "instance.port").delete() }
     }
 
     fun startListening(onShow: () -> Unit) {
@@ -142,26 +156,41 @@ private object SingleInstance {
     }
 }
 
+private val appShutdownOnce = AtomicBoolean(false)
+
+private fun performCleanShutdown() {
+    if (!appShutdownOnce.compareAndSet(false, true)) return
+    runCatching { DesktopTray.stopLinuxNative() }
+    runCatching { com.aurora.proxy.media.AuroraMediaController.shutdown() }
+    runCatching { AuroraVpnService.stopBlocking(syncProxyNotify = true) }
+    runCatching { SingleInstance.release() }
+}
+
 fun main(args: Array<String>) {
     if ("--multi-instance" !in args && !SingleInstance.acquireOrNotifyExisting()) {
         return
     }
 
+    Runtime.getRuntime().addShutdownHook(Thread({
+        performCleanShutdown()
+    }, "aurora-app-shutdown"))
+
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-        runCatching { DesktopTray.stopLinuxNative() }
-        runCatching { AuroraVpnService.stopBlocking() }
+        performCleanShutdown()
         runCatching {
             val logFile = java.io.File(DesktopPlatform.dataDir, "crash.log")
             logFile.writeText(throwable.stackTraceToString(), Charsets.UTF_8)
         }
-        runCatching {
-            val crashLogPath = java.io.File(DesktopPlatform.dataDir, "crash.log").absolutePath
-            javax.swing.JOptionPane.showMessageDialog(
-                null,
-                "Aurora Proxy error:\n${throwable.message ?: throwable::class.simpleName}\n\nLog: $crashLogPath",
-                "Aurora Proxy",
-                javax.swing.JOptionPane.ERROR_MESSAGE
-            )
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            runCatching {
+                val crashLogPath = java.io.File(DesktopPlatform.dataDir, "crash.log").absolutePath
+                javax.swing.JOptionPane.showMessageDialog(
+                    null,
+                    "Aurora Proxy error:\n${throwable.message ?: throwable::class.simpleName}\n\nLog: $crashLogPath",
+                    "Aurora Proxy",
+                    javax.swing.JOptionPane.ERROR_MESSAGE
+                )
+            }
         }
     }
 
@@ -188,6 +217,7 @@ fun main(args: Array<String>) {
         var visualConfig by remember { mutableStateOf(initialVisualConfig) }
         var isWindowVisible by remember { mutableStateOf(true) }
         var hasShownIntro by remember { mutableStateOf(false) }
+        var autoConnectAttempted by remember { mutableStateOf(false) }
         var bringToFrontTrigger by remember { mutableIntStateOf(0) }
         var openSettingsTrigger by remember { mutableIntStateOf(0) }
         var openDiagnosticsTrigger by remember { mutableIntStateOf(0) }
@@ -201,8 +231,9 @@ fun main(args: Array<String>) {
         val activeServer by AuroraVpnService.activeServerNameFlow.collectAsState()
         val isRu = visualConfig.language != "en"
 
-        var connectionMode by remember { mutableStateOf(ConnectionMode.SYSTEM_PROXY) }
+        var connectionMode by remember { mutableStateOf(NetworkRouting.loadConnectionMode(context)) }
         var useLinuxNativeTray by remember { mutableStateOf(false) }
+        var linuxTrayHostAvailable by remember { mutableStateOf(false) }
         val hasAwtTray = remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
 
         var quickServers by remember { mutableStateOf<List<com.aurora.proxy.platform.TrayServerEntry>>(emptyList()) }
@@ -220,6 +251,7 @@ fun main(args: Array<String>) {
             }
         }
         LaunchedEffect(isConnected, activeServer, homeRefreshTrigger, trayRefreshTick) {
+            connectionMode = NetworkRouting.loadConnectionMode(context)
             quickServers = withContext(Dispatchers.IO) {
                 DesktopTray.loadQuickServers(context, limit = 10)
             }
@@ -267,17 +299,58 @@ fun main(args: Array<String>) {
         }
 
         fun quitApp() {
-            DesktopTray.stopLinuxNative()
-            com.aurora.proxy.media.AuroraMediaController.shutdown()
-            AuroraVpnService.stopBlocking()
+            performCleanShutdown()
             exitApplication()
         }
 
-        fun canHideToTray(): Boolean {
-            return if (DesktopPlatform.isLinux) {
-                (useLinuxNativeTray && DesktopTray.hasLinuxTrayHost(forceRefresh = true)) || hasAwtTray
-            } else {
-                hasAwtTray
+        fun hideToTrayOrQuit() {
+            if (!DesktopPlatform.isLinux) {
+                if (hasAwtTray) {
+                    isWindowVisible = false
+                } else {
+                    quitApp()
+                }
+                return
+            }
+            if (hasAwtTray && !useLinuxNativeTray) {
+                isWindowVisible = false
+                return
+            }
+            if (!useLinuxNativeTray) {
+                quitApp()
+                return
+            }
+            trayScope.launch(Dispatchers.IO) {
+                val hasHost = DesktopTray.hasLinuxTrayHost(forceRefresh = true)
+                javax.swing.SwingUtilities.invokeLater {
+                    linuxTrayHostAvailable = hasHost
+                    if (hasHost || hasAwtTray) {
+                        isWindowVisible = false
+                    } else {
+                        quitApp()
+                    }
+                }
+            }
+        }
+
+        fun tryHideToTray() {
+            if (!DesktopPlatform.isLinux) {
+                if (hasAwtTray) isWindowVisible = false
+                return
+            }
+            if (hasAwtTray && !useLinuxNativeTray) {
+                isWindowVisible = false
+                return
+            }
+            if (!useLinuxNativeTray) return
+            trayScope.launch(Dispatchers.IO) {
+                val hasHost = DesktopTray.hasLinuxTrayHost(forceRefresh = true)
+                javax.swing.SwingUtilities.invokeLater {
+                    linuxTrayHostAvailable = hasHost
+                    if (hasHost || hasAwtTray) {
+                        isWindowVisible = false
+                    }
+                }
             }
         }
 
@@ -288,14 +361,14 @@ fun main(args: Array<String>) {
                     val msg = res.exceptionOrNull()?.message
                     if (!msg.isNullOrBlank()) DesktopPlatform.showToast(msg)
                 }
-                trayRefreshTick++
+                javax.swing.SwingUtilities.invokeLater { trayRefreshTick++ }
             }
         }
 
         fun disconnectVpn() {
             trayScope.launch(Dispatchers.IO) {
                 VpnManager.disconnect(context)
-                trayRefreshTick++
+                javax.swing.SwingUtilities.invokeLater { trayRefreshTick++ }
             }
         }
 
@@ -307,7 +380,7 @@ fun main(args: Array<String>) {
                     val msg = res.exceptionOrNull()?.message
                     if (!msg.isNullOrBlank()) DesktopPlatform.showToast(msg)
                 }
-                trayRefreshTick++
+                javax.swing.SwingUtilities.invokeLater { trayRefreshTick++ }
             }
         }
 
@@ -386,6 +459,13 @@ fun main(args: Array<String>) {
         }
 
         // Sync Linux SNI tray icon, tooltip, and menu on IO thread (never block UI composition)
+        LaunchedEffect(useLinuxNativeTray) {
+            if (useLinuxNativeTray) {
+                linuxTrayHostAvailable = withContext(Dispatchers.IO) {
+                    DesktopTray.hasLinuxTrayHost(forceRefresh = true)
+                }
+            }
+        }
         LaunchedEffect(useLinuxNativeTray, traySnapshot) {
             if (useLinuxNativeTray) {
                 withContext(Dispatchers.IO) {
@@ -414,7 +494,7 @@ fun main(args: Array<String>) {
                             override fun mouseClicked(e: java.awt.event.MouseEvent) {
                                 when {
                                     javax.swing.SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1 -> {
-                                        showWindow()
+                                        toggleWindowVisibility()
                                     }
                                     javax.swing.SwingUtilities.isMiddleMouseButton(e) && e.clickCount == 1 -> {
                                         toggleVpn()
@@ -435,7 +515,7 @@ fun main(args: Array<String>) {
                 state = trayState,
                 icon = if (isConnected) connectedTrayPainter else disconnectedTrayPainter,
                 tooltip = traySnapshot.tooltipTitle,
-                onAction = { showWindow() },
+                onAction = { toggleWindowVisibility() },
                 menu = {
                     Item(traySnapshot.statusText, enabled = false, onClick = {})
                     Separator()
@@ -462,6 +542,16 @@ fun main(args: Array<String>) {
                             }
                         }
                     }
+                    Menu(if (isRu) "Режим подключения" else "Connection mode") {
+                        val proxyMark = if (connectionMode == ConnectionMode.SYSTEM_PROXY) "✓ " else "   "
+                        val tunMark = if (connectionMode == ConnectionMode.TUN) "✓ " else "   "
+                        Item("$proxyMark${if (isRu) "Системный прокси" else "System Proxy"}") {
+                            setModeFromTray(ConnectionMode.SYSTEM_PROXY)
+                        }
+                        Item("$tunMark${if (isRu) "Системный туннель (TUN)" else "System Tunnel (TUN)"}") {
+                            setModeFromTray(ConnectionMode.TUN)
+                        }
+                    }
                     Item(if (isRu) "Диагностика сети" else "Network Diagnostics") {
                         openDiagnosticsFromTray()
                     }
@@ -482,16 +572,14 @@ fun main(args: Array<String>) {
             )
         }
 
-        if (isWindowVisible) {
-            Window(
-                onCloseRequest = {
-                    if (canHideToTray()) {
-                        isWindowVisible = false
-                    } else {
-                        quitApp()
-                    }
-                },
-                visible = true,
+        // Keep Window in composition with visible = isWindowVisible so hiding to the native
+        // Linux SNI tray (e.g. Super+Q on Hyprland) never empties the Compose application and
+        // never terminates the process or interrupts the active VPN connection.
+        Window(
+            onCloseRequest = {
+                hideToTrayOrQuit()
+            },
+            visible = isWindowVisible,
                 state = windowState,
                 title = "Aurora Proxy",
                 icon = windowIconPainter,
@@ -515,8 +603,8 @@ fun main(args: Array<String>) {
                                 true
                             }
                             event.key == Key.H -> {
-                                if (canHideToTray()) {
-                                    isWindowVisible = false
+                                if (linuxTrayHostAvailable || hasAwtTray || useLinuxNativeTray) {
+                                    tryHideToTray()
                                     true
                                 } else {
                                     false
@@ -531,9 +619,15 @@ fun main(args: Array<String>) {
             ) {
                 LaunchedEffect(bringToFrontTrigger) {
                     if (bringToFrontTrigger > 0) {
-                        window.isVisible = true
-                        window.toFront()
-                        window.requestFocus()
+                        runCatching {
+                            window.extendedState = window.extendedState and java.awt.Frame.ICONIFIED.inv()
+                            window.isVisible = true
+                            val wasAlwaysOnTop = window.isAlwaysOnTop
+                            window.isAlwaysOnTop = true
+                            window.toFront()
+                            window.requestFocus()
+                            window.isAlwaysOnTop = wasAlwaysOnTop
+                        }
                     }
                 }
                 val toastMsg by DesktopPlatform.toastFlow.collectAsState()
@@ -545,6 +639,9 @@ fun main(args: Array<String>) {
                     }
                 }
 
+                CompositionLocalProvider(
+                    LocalWindowActive provides (isWindowVisible && !windowState.isMinimized)
+                ) {
                 AuroraProxyTheme(visualConfig = visualConfig) {
                     Surface(color = MaterialTheme.colorScheme.background) {
                         var showSubscriptionScreen by remember { mutableStateOf(false) }
@@ -623,7 +720,10 @@ fun main(args: Array<String>) {
                                             visualConfig = updated
                                         },
                                         onPendingConnectHandled = { pendingConnect = false },
-                                        onAddSubscriptionClick = { showSubscriptionScreen = true }
+                                        onAddSubscriptionClick = { showSubscriptionScreen = true },
+                                        autoConnectAlreadyAttempted = autoConnectAttempted,
+                                        onAutoConnectAttempted = { autoConnectAttempted = true },
+                                        onServersChanged = { trayRefreshTick++ }
                                     )
                                 }
                             }
@@ -695,7 +795,7 @@ fun main(args: Array<String>) {
                         }
                     }
                 }
-            }
+                }
         }
     }
 }

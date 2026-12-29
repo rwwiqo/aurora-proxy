@@ -54,24 +54,40 @@ struct AuroraLinuxTray {
     icon: Option<ksni::Icon>,
 }
 
+struct EventQueueState {
+    queue: VecDeque<String>,
+    running: bool,
+}
+
 static TRAY_HANDLE: OnceLock<Mutex<Option<Handle<AuroraLinuxTray>>>> = OnceLock::new();
-static EVENT_QUEUE: OnceLock<(Mutex<VecDeque<String>>, Condvar)> = OnceLock::new();
+static EVENT_QUEUE: OnceLock<(Mutex<EventQueueState>, Condvar)> = OnceLock::new();
 
 fn handle_slot() -> &'static Mutex<Option<Handle<AuroraLinuxTray>>> {
     TRAY_HANDLE.get_or_init(|| Mutex::new(None))
 }
 
-fn event_queue() -> &'static (Mutex<VecDeque<String>>, Condvar) {
-    EVENT_QUEUE.get_or_init(|| (Mutex::new(VecDeque::new()), Condvar::new()))
+fn event_queue() -> &'static (Mutex<EventQueueState>, Condvar) {
+    EVENT_QUEUE.get_or_init(|| {
+        (
+            Mutex::new(EventQueueState {
+                queue: VecDeque::new(),
+                running: false,
+            }),
+            Condvar::new(),
+        )
+    })
 }
 
 fn push_event(json: String) {
     let (lock, cvar) = event_queue();
-    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if q.len() >= 64 {
-        q.pop_front();
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !st.running {
+        return;
     }
-    q.push_back(json);
+    if st.queue.len() >= 64 {
+        st.queue.pop_front();
+    }
+    st.queue.push_back(json);
     cvar.notify_one();
 }
 
@@ -93,7 +109,14 @@ impl ksni::Tray for AuroraLinuxTray {
     }
 
     fn icon_name(&self) -> String {
-        "aurora-proxy".into()
+        // Leave icon_name empty when we provide an ARGB32 icon_pixmap so SNI hosts
+        // (Waybar, KDE Plasma, GNOME AppIndicator) render our dynamic status-dot pixmap
+        // instead of overriding it with a static theme icon.
+        if self.icon.is_some() {
+            String::new()
+        } else {
+            "aurora-proxy".into()
+        }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -201,6 +224,38 @@ impl ksni::Tray for AuroraLinuxTray {
             );
         }
 
+        if !self.state.mode_label.is_empty() {
+            let mode_items: Vec<MenuItem<Self>> = vec![
+                CheckmarkItem {
+                    label: self.state.mode_proxy_label.clone(),
+                    checked: !self.state.mode_is_tun,
+                    activate: Box::new(|_| {
+                        push_event(r#"{"type":"set_mode","mode":"proxy"}"#.to_string());
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                CheckmarkItem {
+                    label: self.state.mode_tun_label.clone(),
+                    checked: self.state.mode_is_tun,
+                    activate: Box::new(|_| {
+                        push_event(r#"{"type":"set_mode","mode":"tun"}"#.to_string());
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+            items.push(
+                SubMenu {
+                    label: self.state.mode_label.clone(),
+                    icon_name: "network-workgroup-symbolic".into(),
+                    submenu: mode_items,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+
         items.push(
             StandardItem {
                 label: self.state.diagnostics_label.clone(),
@@ -261,7 +316,10 @@ fn build_icon(argb: Vec<u8>, width: i32, height: i32) -> Option<ksni::Icon> {
 pub fn start(state_json: &str, icon_argb: Vec<u8>, width: i32, height: i32) -> bool {
     let state: TrayMenuState = match serde_json::from_str(state_json) {
         Ok(s) => s,
-        Err(_) => return false,
+        Err(e) => {
+            eprintln!("[aurora-tray] invalid state JSON: {e}");
+            return false;
+        }
     };
     let icon = build_icon(icon_argb, width, height);
 
@@ -276,20 +334,37 @@ pub fn start(state_json: &str, icon_argb: Vec<u8>, width: i32, height: i32) -> b
         return true;
     }
 
+    {
+        let (lock, _) = event_queue();
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.queue.clear();
+        st.running = true;
+    }
+
     let tray = AuroraLinuxTray { state, icon };
     match tray.spawn() {
         Ok(handle) => {
             *slot = Some(handle);
             true
         }
-        Err(_) => false,
+        Err(e) => {
+            eprintln!("[aurora-tray] ksni spawn failed: {e}");
+            let (lock, cvar) = event_queue();
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.running = false;
+            cvar.notify_all();
+            false
+        }
     }
 }
 
 pub fn update(state_json: &str, icon_argb: Vec<u8>, width: i32, height: i32) -> bool {
     let state: TrayMenuState = match serde_json::from_str(state_json) {
         Ok(s) => s,
-        Err(_) => return false,
+        Err(e) => {
+            eprintln!("[aurora-tray] invalid update JSON: {e}");
+            return false;
+        }
     };
     let icon = build_icon(icon_argb, width, height);
     let slot = handle_slot().lock().unwrap_or_else(|e| e.into_inner());
@@ -308,22 +383,30 @@ pub fn update(state_json: &str, icon_argb: Vec<u8>, width: i32, height: i32) -> 
 
 pub fn poll_event(timeout_ms: i32) -> Option<String> {
     let (lock, cvar) = event_queue();
-    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ev) = q.pop_front() {
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ev) = st.queue.pop_front() {
         return Some(ev);
     }
+    if !st.running {
+        return None;
+    }
     let ms = timeout_ms.clamp(10, 10_000) as u64;
-    let (mut q2, _) = cvar
-        .wait_timeout(q, Duration::from_millis(ms))
+    let (mut st2, _) = cvar
+        .wait_timeout(st, Duration::from_millis(ms))
         .unwrap_or_else(|e| e.into_inner());
-    q2.pop_front()
+    st2.queue.pop_front()
 }
 
 pub fn stop() {
+    {
+        let (lock, cvar) = event_queue();
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.running = false;
+        st.queue.clear();
+        cvar.notify_all();
+    }
     let mut slot = handle_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(handle) = slot.take() {
         let _ = handle.shutdown();
     }
-    let (_, cvar) = event_queue();
-    cvar.notify_all();
 }

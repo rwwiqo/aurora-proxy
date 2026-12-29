@@ -64,23 +64,70 @@ object DesktopPlatform {
         _toastFlow.value = null
     }
 
+    private val isWayland: Boolean
+        get() = isLinux && !System.getenv("WAYLAND_DISPLAY").isNullOrBlank()
+
     fun copyToClipboard(text: String) {
+        if (isWayland) {
+            Thread({
+                runCatching {
+                    val p = ProcessBuilder("wl-copy")
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start()
+                    p.outputStream.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    }
+                    if (!p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        p.destroyForcibly()
+                    }
+                }
+            }, "aurora-wl-copy").apply {
+                isDaemon = true
+                start()
+            }
+        }
         runCatching {
             val selection = StringSelection(text)
             Toolkit.getDefaultToolkit().systemClipboard.setContents(selection, selection)
         }
     }
 
-    fun readFromClipboard(): String? = runCatching {
-        val cb = Toolkit.getDefaultToolkit().systemClipboard
-        if (cb.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
-            cb.getData(DataFlavor.stringFlavor) as? String
-        } else null
-    }.getOrNull()
+    fun readFromClipboard(): String? {
+        if (isWayland) {
+            val waylandText = runCatching {
+                val p = ProcessBuilder("wl-paste", "--no-newline")
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                val text = p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (!p.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly()
+                    null
+                } else if (p.exitValue() == 0 && text.isNotEmpty()) {
+                    text
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (waylandText != null) return waylandText
+        }
+        return runCatching {
+            val cb = Toolkit.getDefaultToolkit().systemClipboard
+            if (cb.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
+                cb.getData(DataFlavor.stringFlavor) as? String
+            } else null
+        }.getOrNull()
+    }
 
     fun openUrl(url: String): Boolean = runCatching {
         if (isLinux) {
-            val p = runCatching { ProcessBuilder("xdg-open", url).start() }.getOrNull()
+            val p = runCatching {
+                ProcessBuilder("xdg-open", url)
+                    .redirectInput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            }.getOrNull()
             if (p != null) return true
         }
         if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
@@ -270,20 +317,27 @@ object DesktopPlatform {
     private fun loadInstalledLinuxApps(): List<WindowsAppEntry> {
         val byBin = LinkedHashMap<String, WindowsAppEntry>()
         val home = System.getProperty("user.home").orEmpty()
-        val dirs = listOf(
-            File("/usr/share/applications"),
-            File("/usr/local/share/applications"),
-            File("/var/lib/flatpak/exports/share/applications"),
-            File("/var/lib/snapd/desktop/applications"),
-            File(home, ".local/share/applications"),
-            File(home, ".local/share/flatpak/exports/share/applications")
-        )
+        val xdgDataHome = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
+        val xdgDataDirs = System.getenv("XDG_DATA_DIRS")?.split(File.pathSeparatorChar)?.filter { it.isNotBlank() }.orEmpty()
+        val rawDirs = buildList {
+            if (xdgDataHome != null) add(File(xdgDataHome, "applications"))
+            xdgDataDirs.forEach { add(File(it, "applications")) }
+            add(File("/usr/share/applications"))
+            add(File("/usr/local/share/applications"))
+            add(File("/var/lib/flatpak/exports/share/applications"))
+            add(File("/var/lib/snapd/desktop/applications"))
+            add(File(home, ".local/share/applications"))
+            add(File(home, ".local/share/flatpak/exports/share/applications"))
+        }
+        val seenDirs = HashSet<String>()
+        val dirs = rawDirs.filter { dir ->
+            dir.isDirectory && seenDirs.add(runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath))
+        }
         val ignoredBins = setOf(
             "aurora-proxy", "sing-box", "sh", "bash", "zsh", "fish", "dash",
             "env", "xdg-open", "gtk-launch", "pkexec", "sudo"
         )
         for (dir in dirs) {
-            if (!dir.isDirectory) continue
             dir.listFiles { f -> f.isFile && f.name.endsWith(".desktop") }?.forEach { file ->
                 runCatching {
                     var inDesktopEntry = false
@@ -291,6 +345,7 @@ object DesktopPlatform {
                     var execLine = ""
                     var iconName = ""
                     var noDisplay = false
+                    var hidden = false
                     for (raw in file.readLines(Charsets.UTF_8)) {
                         val line = raw.trim()
                         if (line.startsWith("[")) {
@@ -300,12 +355,13 @@ object DesktopPlatform {
                         if (!inDesktopEntry) continue
                         when {
                             line.startsWith("NoDisplay=") -> noDisplay = line.substringAfter('=').equals("true", ignoreCase = true)
+                            line.startsWith("Hidden=") -> hidden = line.substringAfter('=').equals("true", ignoreCase = true)
                             line.startsWith("Name=") && name.isEmpty() -> name = line.substringAfter('=').trim()
                             line.startsWith("Exec=") && execLine.isEmpty() -> execLine = line.substringAfter('=').trim()
                             line.startsWith("Icon=") && iconName.isEmpty() -> iconName = line.substringAfter('=').trim()
                         }
                     }
-                    if (noDisplay || execLine.isBlank()) return@runCatching
+                    if (noDisplay || hidden || execLine.isBlank()) return@runCatching
                     val tokens = parseDesktopExecTokens(execLine)
                     val resolvedCmd = resolveLinuxExecCommand(tokens) ?: return@runCatching
                     val binName = File(resolvedCmd).name
@@ -390,7 +446,10 @@ object DesktopPlatform {
                 while (idx < tokens.size && tokens[idx].startsWith("-")) {
                     val flag = tokens[idx]
                     idx++
-                    if (flag == "--command" && idx < tokens.size) {
+                    if (flag.startsWith("--command=")) {
+                        val cmdVal = flag.substringAfter('=').trim()
+                        if (cmdVal.isNotEmpty()) return cmdVal
+                    } else if (flag == "--command" && idx < tokens.size) {
                         return tokens[idx]
                     }
                 }
@@ -423,6 +482,7 @@ class AppPrefs(name: String) {
 
     private fun persist() {
         runCatching {
+            file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(json.toString(), Charsets.UTF_8)
             try {

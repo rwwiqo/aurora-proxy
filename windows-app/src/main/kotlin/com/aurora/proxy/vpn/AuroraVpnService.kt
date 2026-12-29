@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -69,6 +70,9 @@ object AuroraVpnService {
     @Volatile
     private var activeConnectionMode: ConnectionMode = ConnectionMode.default
 
+    val currentConnectionMode: ConnectionMode
+        get() = activeConnectionMode
+
     @Volatile
     private var systemProxyApplied: Boolean = false
 
@@ -119,11 +123,7 @@ object AuroraVpnService {
             clean.contains("dns: rejected", ignoreCase = true)
         ) {
             _blockedSessionFlow.update { it + 1L }
-            var nextTotal = 0L
-            _blockedTotalFlow.update {
-                nextTotal = it + 1L
-                nextTotal
-            }
+            val nextTotal = _blockedTotalFlow.updateAndGet { it + 1L }
             com.aurora.proxy.data.NetworkRouting.saveBlockedTotal(total = nextTotal)
         }
         if (clean.contains(" DEBUG ") || clean.startsWith("DEBUG")) {
@@ -226,6 +226,8 @@ object AuroraVpnService {
                     }
                     val intentional = wasIntentional()
                     intentionalStops.remove(proc)
+                    // Wait briefly for the process to be reaped after stdout EOF so exitValue() does not throw.
+                    runCatching { proc.waitFor(2, TimeUnit.SECONDS) }
                     synchronized(lock) {
                         if (singBoxProcess === proc) {
                             val code = runCatching { proc.exitValue() }.getOrNull()
@@ -279,11 +281,12 @@ object AuroraVpnService {
                 }
 
                 if (connectionMode == ConnectionMode.SYSTEM_PROXY) {
+                    // Write flag before applying system proxy so crash recovery always cleans up even if killed mid-setup.
+                    runCatching { proxyFlagFile.writeText(localPort.toString(), Charsets.UTF_8) }
+                    systemProxyApplied = true
                     if (DesktopPlatform.isLinux) {
                         enableLinuxSystemProxy(localPort)
                     }
-                    systemProxyApplied = true
-                    runCatching { proxyFlagFile.writeText(localPort.toString(), Charsets.UTF_8) }
                 }
                 isConnected = true
                 _isConnectedFlow.value = true
@@ -338,7 +341,7 @@ object AuroraVpnService {
             runCatching { proc.outputStream.close() }
             runCatching {
                 proc.destroy()
-                if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                if (!proc.waitFor(2500, TimeUnit.MILLISECONDS)) {
                     runCatching {
                         proc.toHandle().descendants().forEach { child ->
                             runCatching { child.destroyForcibly() }
@@ -477,8 +480,11 @@ object AuroraVpnService {
         if (!DesktopPlatform.isLinux) return false
         return runCatching {
             val proc = ProcessBuilder("id", "-u").redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            proc.waitFor(2, TimeUnit.SECONDS)
+            val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (!proc.waitFor(2, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return@runCatching false
+            }
             out == "0"
         }.getOrDefault(false)
     }
@@ -488,8 +494,11 @@ object AuroraVpnService {
         val getcap = findLinuxTool("getcap") ?: return false
         return runCatching {
             val proc = ProcessBuilder(getcap, exe.absolutePath).redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader().readText()
-            proc.waitFor(2, TimeUnit.SECONDS)
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            if (!proc.waitFor(2, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return@runCatching false
+            }
             out.contains("cap_net_admin") && out.contains("ep")
         }.getOrDefault(false)
     }
@@ -561,18 +570,27 @@ object AuroraVpnService {
         val portBusy = isPortListening(port)
         if (!forceScan && !portBusy) return
         val binName = if (DesktopPlatform.isWindows) "sing-box.exe" else "sing-box"
-        val expectedExe = File(DesktopPlatform.binDir, binName).absolutePath
+        val expectedExeFile = File(DesktopPlatform.binDir, binName)
+        val expectedExe = expectedExeFile.absolutePath
+        val expectedExeCanonical = runCatching { expectedExeFile.canonicalPath }.getOrDefault(expectedExe)
         val expectedCfg = configFile.absolutePath
+        val expectedCfgCanonical = runCatching { configFile.canonicalPath }.getOrDefault(expectedCfg)
+        val selfPid = ProcessHandle.current().pid()
+        val activePid = runCatching { singBoxProcess?.pid() }.getOrNull()
         runCatching {
             ProcessHandle.allProcesses().forEach { handle ->
+                val pid = handle.pid()
+                if (pid == selfPid || (activePid != null && pid == activePid)) return@forEach
                 val info = handle.info()
                 val cmd = info.command().orElse("")
                 val cmdLine = info.commandLine().orElse("")
-                val isOurBinary = cmd.equals(expectedExe, ignoreCase = DesktopPlatform.isWindows)
-                val isOurConfig = cmdLine.contains(expectedCfg, ignoreCase = DesktopPlatform.isWindows)
+                val isOurBinary = cmd.equals(expectedExe, ignoreCase = DesktopPlatform.isWindows) ||
+                    cmd.equals(expectedExeCanonical, ignoreCase = DesktopPlatform.isWindows)
+                val isOurConfig = cmdLine.contains(expectedCfg, ignoreCase = DesktopPlatform.isWindows) ||
+                    cmdLine.contains(expectedCfgCanonical, ignoreCase = DesktopPlatform.isWindows)
                 val isFallbackPortHolder = portBusy && !DesktopPlatform.isWindows && File(cmd).name == "sing-box"
                 if (isOurBinary || isOurConfig || isFallbackPortHolder) {
-                    appendLog("Stopping stale sing-box process (pid=${handle.pid()})")
+                    appendLog("Stopping stale sing-box process (pid=$pid)")
                     handle.destroy()
                     val exited = runCatching { handle.onExit().get(800, TimeUnit.MILLISECONDS); true }.getOrDefault(false)
                     if (!exited && handle.isAlive) {
@@ -597,8 +615,11 @@ object AuroraVpnService {
                 readTimeout = 4500
                 instanceFollowRedirects = false
             }
-            val code = conn.responseCode
-            conn.disconnect()
+            val code = try {
+                conn.responseCode
+            } finally {
+                conn.disconnect()
+            }
             val ms = ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
             if (code in 200..399) {
                 Result.success(ms)
@@ -620,27 +641,40 @@ object AuroraVpnService {
         if (needExtract) {
             val resourceStream = AuroraVpnService::class.java.getResourceAsStream("/native/$binName")
             if (resourceStream != null) {
+                val tmp = File(DesktopPlatform.binDir, "$binName.tmp")
                 val extracted = runCatching {
-                    val tmp = File(DesktopPlatform.binDir, "$binName.tmp")
+                    DesktopPlatform.binDir.mkdirs()
                     resourceStream.use { input ->
                         tmp.outputStream().use { output ->
                             input.copyTo(output, 16384)
                         }
                     }
-                    if (bundled.exists()) bundled.delete()
-                    if (!tmp.renameTo(bundled)) {
-                        tmp.copyTo(bundled, overwrite = true)
-                        tmp.delete()
+                    if (!DesktopPlatform.isWindows) tmp.setExecutable(true, false)
+                    try {
+                        java.nio.file.Files.move(
+                            tmp.toPath(),
+                            bundled.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE
+                        )
+                    } catch (_: Exception) {
+                        java.nio.file.Files.move(
+                            tmp.toPath(),
+                            bundled.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                        )
                     }
-                    if (!DesktopPlatform.isWindows) bundled.setExecutable(true)
+                    if (!DesktopPlatform.isWindows) bundled.setExecutable(true, false)
                     stamp.writeText(expectedVer, Charsets.UTF_8)
                     true
+                }.onFailure {
+                    runCatching { tmp.delete() }
                 }.getOrDefault(false)
                 if (extracted && bundled.exists()) return bundled
             }
         }
         if (bundled.exists()) {
-            if (!DesktopPlatform.isWindows && !bundled.canExecute()) bundled.setExecutable(true)
+            if (!DesktopPlatform.isWindows && !bundled.canExecute()) bundled.setExecutable(true, false)
             return bundled
         }
 
@@ -667,16 +701,35 @@ object AuroraVpnService {
         }
     }
 
-    private fun runQuiet(vararg cmd: String, timeoutSec: Long = 2L) {
-        runCatching {
+    private fun runQuiet(vararg cmd: String, timeoutSec: Long = 2L): Boolean {
+        return runCatching {
             val p = ProcessBuilder(*cmd)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
             if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) {
                 p.destroyForcibly()
+                false
+            } else {
+                p.exitValue() == 0
             }
-        }
+        }.getOrDefault(false)
+    }
+
+    private fun hasGsettingsProxySchema(): Boolean {
+        if (!isCommandAvailable("gsettings")) return false
+        return runCatching {
+            val p = ProcessBuilder("gsettings", "writable", "org.gnome.system.proxy", "mode")
+                .redirectErrorStream(true)
+                .start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }.trim()
+            if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly()
+                false
+            } else {
+                p.exitValue() == 0 && out.equals("true", ignoreCase = true)
+            }
+        }.getOrDefault(false)
     }
 
     private fun enableLinuxSystemProxy(port: Int) {
@@ -684,52 +737,55 @@ object AuroraVpnService {
         val ignoreHostsGsettings = "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']"
         val ignoreHostsKde = "localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
 
-        if (isCommandAvailable("gsettings")) {
-            runQuiet("gsettings", "set", "org.gnome.system.proxy", "mode", "manual")
+        if (hasGsettingsProxySchema()) {
             runQuiet("gsettings", "set", "org.gnome.system.proxy", "ignore-hosts", ignoreHostsGsettings)
+            runQuiet("gsettings", "set", "org.gnome.system.proxy", "use-same-proxy", "false")
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.http", "enabled", "true")
             runQuiet("gsettings", "set", "org.gnome.system.proxy.http", "host", "127.0.0.1")
             runQuiet("gsettings", "set", "org.gnome.system.proxy.http", "port", portStr)
             runQuiet("gsettings", "set", "org.gnome.system.proxy.https", "host", "127.0.0.1")
             runQuiet("gsettings", "set", "org.gnome.system.proxy.https", "port", portStr)
             runQuiet("gsettings", "set", "org.gnome.system.proxy.socks", "host", "127.0.0.1")
             runQuiet("gsettings", "set", "org.gnome.system.proxy.socks", "port", portStr)
+            runQuiet("gsettings", "set", "org.gnome.system.proxy", "mode", "manual")
         }
 
-        val kdeWriters = listOf("kwriteconfig6", "kwriteconfig5").filter { isCommandAvailable(it) }
-        for (writer in kdeWriters) {
-            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1")
-            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", "http://127.0.0.1:$portStr")
-            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", "http://127.0.0.1:$portStr")
-            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", "socks://127.0.0.1:$portStr")
-            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "NoProxyFor", ignoreHostsKde)
-        }
-        if (kdeWriters.isNotEmpty() && isCommandAvailable("dbus-send")) {
-            runQuiet(
-                "dbus-send",
-                "--type=signal",
-                "/KIO/Scheduler",
-                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
-                "string:"
-            )
+        val kdeWriter = listOf("kwriteconfig6", "kwriteconfig5").firstOrNull { isCommandAvailable(it) }
+        if (kdeWriter != null) {
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1")
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", "http://127.0.0.1:$portStr")
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", "http://127.0.0.1:$portStr")
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", "socks://127.0.0.1:$portStr")
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "NoProxyFor", ignoreHostsKde)
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ReversedException", "false")
+            if (isCommandAvailable("dbus-send")) {
+                runQuiet(
+                    "dbus-send",
+                    "--type=signal",
+                    "/KIO/Scheduler",
+                    "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                    "string:"
+                )
+            }
         }
     }
 
     private fun disableLinuxSystemProxy() {
-        if (isCommandAvailable("gsettings")) {
+        if (hasGsettingsProxySchema()) {
             runQuiet("gsettings", "set", "org.gnome.system.proxy", "mode", "none")
         }
-        val kdeWriters = listOf("kwriteconfig6", "kwriteconfig5").filter { isCommandAvailable(it) }
-        for (writer in kdeWriters) {
-            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
-        }
-        if (kdeWriters.isNotEmpty() && isCommandAvailable("dbus-send")) {
-            runQuiet(
-                "dbus-send",
-                "--type=signal",
-                "/KIO/Scheduler",
-                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
-                "string:"
-            )
+        val kdeWriter = listOf("kwriteconfig6", "kwriteconfig5").firstOrNull { isCommandAvailable(it) }
+        if (kdeWriter != null) {
+            runQuiet(kdeWriter, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
+            if (isCommandAvailable("dbus-send")) {
+                runQuiet(
+                    "dbus-send",
+                    "--type=signal",
+                    "/KIO/Scheduler",
+                    "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                    "string:"
+                )
+            }
         }
     }
 

@@ -115,6 +115,7 @@ import com.aurora.proxy.ui.theme.AuroraMotion
 import com.aurora.proxy.ui.theme.AuroraVisualConfig
 import com.aurora.proxy.ui.theme.LocalAuroraPalette
 import com.aurora.proxy.ui.theme.LocalStrings
+import com.aurora.proxy.ui.theme.LocalWindowActive
 import com.aurora.proxy.vpn.AuroraVpnService
 import com.aurora.proxy.vpn.ServerPingResult
 import com.aurora.proxy.vpn.VpnManager
@@ -168,7 +169,10 @@ fun HomeScreen(
     visualConfig: AuroraVisualConfig = AuroraVisualConfig(),
     onVisualConfigChange: (AuroraVisualConfig) -> Unit = {},
     onPendingConnectHandled: () -> Unit = {},
-    onAddSubscriptionClick: () -> Unit = {}
+    onAddSubscriptionClick: () -> Unit = {},
+    autoConnectAlreadyAttempted: Boolean = false,
+    onAutoConnectAttempted: () -> Unit = {},
+    onServersChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val palette = LocalAuroraPalette.current
@@ -182,7 +186,7 @@ fun HomeScreen(
     var isPickingBest by remember { mutableStateOf(false) }
     var isTestingTunnel by remember { mutableStateOf(false) }
     var isConnectingLocal by remember { mutableStateOf(false) }
-    var autoConnectAttempted by remember { mutableStateOf(false) }
+    var autoConnectAttempted by remember(autoConnectAlreadyAttempted) { mutableStateOf(autoConnectAlreadyAttempted) }
     var tunnelTestStatus by remember { mutableStateOf<String?>(null) }
     var tunnelTestIsError by remember { mutableStateOf(false) }
 
@@ -438,6 +442,7 @@ fun HomeScreen(
                     AuroraCore.saveProfiles()
                 }
                 snapshotState = snapshotState.copy(activeIndex = currentIdx)
+                onServersChanged()
                 showServerSheet = false
                 topBannerMessage = strings.bestServerPicked(bestProfile.name, bestMs)
                 if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
@@ -494,6 +499,7 @@ fun HomeScreen(
             result.onSuccess { summary ->
                 pingResults.clear()
                 reloadSnapshot()
+                onServersChanged()
                 val msg = buildString {
                     append(strings.subscriptionUpdated(summary.totalParsed))
                     if (summary.skippedErrors > 0) {
@@ -542,6 +548,7 @@ fun HomeScreen(
         if (pendingConnect && !isLoading) {
             onPendingConnectHandled()
             autoConnectAttempted = true
+            onAutoConnectAttempted()
             if (snapshotState.profiles.isNotEmpty()) {
                 requestConnect(snapshotState.activeIndex ?: 0)
             }
@@ -551,6 +558,7 @@ fun HomeScreen(
     LaunchedEffect(isLoading, visualConfig.autoConnectOnLaunch) {
         if (!isLoading && !autoConnectAttempted && visualConfig.autoConnectOnLaunch && !pendingConnect) {
             autoConnectAttempted = true
+            onAutoConnectAttempted()
             if (!isVpnConnected && !isConnectingLocal && snapshotState.profiles.isNotEmpty()) {
                 requestConnect(snapshotState.activeIndex ?: 0)
             }
@@ -1399,6 +1407,7 @@ fun HomeScreen(
                                             SubscriptionRepository.clearFavoriteSources(context)
                                         }
                                         reloadSnapshot()
+                                        onServersChanged()
                                     }
                                 }
                             ) {
@@ -1650,6 +1659,7 @@ fun HomeScreen(
                                         )
                                         AuroraCore.saveProfiles()
                                     }
+                                    onServersChanged()
                                     if ((isVpnConnected || isConnectingLocal) && !wasSelected) {
                                         requestConnect(originalIndex)
                                     }
@@ -1678,6 +1688,9 @@ fun HomeScreen(
                                             }
                                             scope.launch(Dispatchers.IO) {
                                                 SubscriptionRepository.toggleFavoriteSource(context, src)
+                                                withContext(Dispatchers.Main) {
+                                                    onServersChanged()
+                                                }
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -1736,6 +1749,7 @@ fun HomeScreen(
                                                 AuroraCore.saveProfiles()
                                             }
                                             reloadSnapshot()
+                                            onServersChanged()
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
@@ -1774,6 +1788,9 @@ fun HomeScreen(
                 if (isVpnConnected && displayIndex != null) {
                     requestConnect(displayIndex)
                 }
+            },
+            onConnectionModeChanged = {
+                onServersChanged()
             },
             onDismiss = {
                 showSettingsSheet = false
@@ -1919,8 +1936,9 @@ private fun ThemeStarBadge(
     accentGlow: Color,
     isActive: Boolean = false
 ) {
-    val infinite = rememberInfiniteTransition(label = "brandStar")
-    val pulseState = infinite.animateFloat(
+    val isWindowActive = LocalWindowActive.current
+    val infinite = if (isWindowActive) rememberInfiniteTransition(label = "brandStar") else null
+    val pulseState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -1929,7 +1947,7 @@ private fun ThemeStarBadge(
         ),
         label = "brandPulse"
     )
-    val tiltState = infinite.animateFloat(
+    val tiltState = infinite?.animateFloat(
         initialValue = -5f,
         targetValue = 5f,
         animationSpec = infiniteRepeatable(
@@ -1942,8 +1960,9 @@ private fun ThemeStarBadge(
     val miniStarPath = remember { Path() }
 
     Canvas(modifier = Modifier.size(size)) {
-        val pulse = pulseState.value
-        val tilt = tiltState.value
+        if (this.size.minDimension <= 1f) return@Canvas
+        val pulse = pulseState?.value ?: 0f
+        val tilt = tiltState?.value ?: 0f
         val w = this.size.width
         val h = this.size.height
         val cx = w / 2f

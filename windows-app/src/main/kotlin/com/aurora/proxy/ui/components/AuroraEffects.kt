@@ -73,6 +73,7 @@ import com.aurora.proxy.ui.theme.AuroraMotion
 import com.aurora.proxy.ui.theme.AuroraPalette
 import com.aurora.proxy.ui.theme.LocalAuroraConfig
 import com.aurora.proxy.ui.theme.LocalAuroraPalette
+import com.aurora.proxy.ui.theme.LocalWindowActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -141,6 +142,7 @@ fun AuroraAmbientBackground(
 ) {
     val palette = LocalAuroraPalette.current
     val config = LocalAuroraConfig.current
+    val isWindowActive = LocalWindowActive.current
 
     val glowStrengthState = animateFloatAsState(
         targetValue = if (isConnected) 0.42f else 0.20f,
@@ -153,16 +155,18 @@ fun AuroraAmbientBackground(
         label = "connectedness"
     )
 
-    val infinite = rememberInfiniteTransition(label = "auroraBackground")
-    val animatedDriftState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(22000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "drift"
-    )
+    val animatedDriftState = if (config.ambientEnabled && isWindowActive) {
+        val infinite = rememberInfiniteTransition(label = "auroraBackground")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(22000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "drift"
+        )
+    } else null
 
     val count = if (config.ambientEnabled) config.ambientDensity.coerceIn(12, 130) else 0
     val particles = remember(count) {
@@ -247,8 +251,8 @@ fun AuroraAmbientBackground(
     }
 
     val tickTimeState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(config.ambientEnabled, count) {
-        if (!config.ambientEnabled || count == 0) return@LaunchedEffect
+    LaunchedEffect(config.ambientEnabled, count, isWindowActive) {
+        if (!config.ambientEnabled || count == 0 || !isWindowActive) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { nanos ->
@@ -357,20 +361,20 @@ fun AuroraAmbientBackground(
                     0.5f to palette.auroraB.copy(alpha = 0.42f),
                     1f to Color.Transparent,
                     startY = 0f,
-                    endY = h * 0.42f
+                    endY = (h * 0.42f).coerceAtLeast(1f)
                 )
                 val ribbonBrush2 = Brush.verticalGradient(
                     0f to palette.auroraB,
                     0.55f to palette.accent.copy(alpha = 0.36f),
                     1f to Color.Transparent,
                     startY = h * 0.05f,
-                    endY = h * 0.55f
+                    endY = (h * 0.55f).coerceAtLeast(h * 0.05f + 1f)
                 )
                 val ribbonBrush3 = Brush.verticalGradient(
                     0f to palette.accentGlow,
                     1f to Color.Transparent,
                     startY = 0f,
-                    endY = h * 0.32f
+                    endY = (h * 0.32f).coerceAtLeast(1f)
                 )
                 val centerGlowRadius = (w * 0.82f).coerceAtLeast(1f)
                 val centerGlowBrush = Brush.radialGradient(
@@ -408,10 +412,11 @@ fun AuroraAmbientBackground(
                 val starRose = Color(0xFFFFDFEC)
 
                 onDrawBehind {
+                    if (w <= 1f || h <= 1f) return@onDrawBehind
                     val t = tickTimeState.floatValue
                     val glowStrength = glowStrengthState.value
                     val connectedness = connectednessState.value
-                    val drift = if (config.ambientEnabled) animatedDriftState.value else 0f
+                    val drift = animatedDriftState?.value ?: 0f
 
                     val ribbonAlpha = (0.16f + 0.12f * connectedness) * (if (config.liquidGlass) 1f else 0.72f)
                     fun buildRibbon(path: Path, baseY: Float, amp: Float, phase: Float, freq: Float) {
@@ -929,6 +934,7 @@ private fun GlassSurface(
 ) {
     val palette = LocalAuroraPalette.current
     val config = LocalAuroraConfig.current
+    val isWindowActive = LocalWindowActive.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
@@ -939,7 +945,7 @@ private fun GlassSurface(
         label = "glassScale"
     )
 
-    val sheenState = if (config.liquidGlass && animatedSheen) {
+    val sheenState = if (config.liquidGlass && animatedSheen && isWindowActive) {
         val sheenTransition = rememberInfiniteTransition(label = "glassSheen")
         sheenTransition.animateFloat(
             initialValue = 0f,
@@ -1359,18 +1365,21 @@ fun PulsingDot(
     modifier: Modifier = Modifier,
     size: Dp = 7.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "pulseDot")
-    val pulseState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulse"
-    )
+    val isWindowActive = LocalWindowActive.current
+    val pulseState = if (isWindowActive) {
+        val transition = rememberInfiniteTransition(label = "pulseDot")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "pulse"
+        )
+    } else null
     Canvas(modifier.size(size)) {
-        val p1 = pulseState.value
+        val p1 = pulseState?.value ?: 0f
         val p2 = (p1 + 0.5f) % 1f
         val radius = this.size.minDimension / 2f
         val a1 = (1f - p1) * (1f - p1) * 0.52f
@@ -1389,27 +1398,30 @@ fun AuroraProgressBar(
     height: Dp = 6.dp
 ) {
     val palette = LocalAuroraPalette.current
+    val isWindowActive = LocalWindowActive.current
     val animatedState = animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = AuroraMotion.outTween(700),
         label = "progress"
     )
-    val shimmerState = rememberInfiniteTransition(label = "progressShimmer").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer"
-    )
+    val shimmerState = if (isWindowActive) {
+        rememberInfiniteTransition(label = "progressShimmer").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shimmer"
+        )
+    } else null
     Canvas(
         modifier
             .fillMaxWidth()
             .height(height)
     ) {
         val animated = animatedState.value
-        val shimmer = shimmerState.value
+        val shimmer = shimmerState?.value ?: 0f
         val r = size.height / 2f
         drawRoundRect(
             color = palette.glassBorder.copy(alpha = 0.28f),

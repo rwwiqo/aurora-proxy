@@ -134,7 +134,7 @@ object AppUpdateManager {
                     _state.update { it.copy(status = UpdateStatus.Idle) }
                 } else {
                     val msg = err.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Не удалось проверить обновления"
+                        ?: localized("Не удалось проверить обновления", "Failed to check for updates")
                     _state.update { it.copy(status = UpdateStatus.Error(msg)) }
                 }
             }
@@ -333,12 +333,54 @@ object AppUpdateManager {
                 launchLinuxTarGzUpdate(installerFile)
             }
             lowerName.endsWith(".appimage") -> {
-                runCatching { com.aurora.proxy.vpn.AuroraVpnService.stopBlocking() }
-                installerFile.setExecutable(true)
-                ProcessBuilder(installerFile.absolutePath).start()
-                scope.launch {
-                    kotlinx.coroutines.delay(250)
-                    kotlin.system.exitProcess(0)
+                val runningAppImage = System.getenv("APPIMAGE")?.takeIf { it.isNotBlank() }?.let(::File)
+                if (runningAppImage != null && runningAppImage.isFile && runningAppImage.parentFile?.let(::isDirectoryWritable) == true) {
+                    runCatching { com.aurora.proxy.platform.DesktopTray.stopLinuxNative() }
+                    runCatching { com.aurora.proxy.vpn.AuroraVpnService.stopBlocking() }
+                    installerFile.setExecutable(true, false)
+                    val updatesDir = installerFile.parentFile ?: File(DesktopPlatform.dataDir, "updates").apply { mkdirs() }
+                    val scriptFile = File(updatesDir, "apply-appimage-update.sh")
+                    val currentPid = ProcessHandle.current().pid()
+                    val d = '$'
+                    scriptFile.writeText(
+                        """
+                        #!/bin/sh
+                        PID=$currentPid
+                        SRC=${shQuote(installerFile.absolutePath)}
+                        DST=${shQuote(runningAppImage.absolutePath)}
+                        SELF=${shQuote(scriptFile.absolutePath)}
+                        i=0
+                        while [ "${d}i" -lt 60 ]; do
+                            if ! kill -0 "${d}PID" 2>/dev/null; then break; fi
+                            sleep 0.25
+                            i=${d}((i + 1))
+                        done
+                        sleep 0.3
+                        if cp -f "${d}SRC" "${d}DST.new" && chmod +x "${d}DST.new" && mv -f "${d}DST.new" "${d}DST"; then
+                            rm -f "${d}SRC" "${d}SELF"
+                            nohup "${d}DST" >/dev/null 2>&1 &
+                        else
+                            rm -f "${d}DST.new" "${d}SELF"
+                            nohup "${d}DST" >/dev/null 2>&1 &
+                        fi
+                        """.trimIndent() + "\n",
+                        Charsets.UTF_8
+                    )
+                    scriptFile.setExecutable(true, false)
+                    launchDetachedLinuxScript(scriptFile, updatesDir)
+                    scope.launch {
+                        kotlinx.coroutines.delay(250)
+                        kotlin.system.exitProcess(0)
+                    }
+                } else {
+                    installerFile.setExecutable(true, false)
+                    fallbackOpenLinuxUpdateFolder(
+                        installerFile = installerFile,
+                        message = localized(
+                            "AppImage скачан. Запустите его или замените текущий файл из открытой папки.",
+                            "AppImage downloaded. Run it or replace your existing file from the opened folder."
+                        )
+                    )
                 }
             }
             else -> {
@@ -420,7 +462,8 @@ object AppUpdateManager {
 
         extractedApp.binaryFile.setExecutable(true)
 
-        // Stop sing-box & system proxy cleanly before replacing files and exiting
+        // Stop tray, sing-box & system proxy cleanly before replacing files and exiting
+        runCatching { com.aurora.proxy.platform.DesktopTray.stopLinuxNative() }
         runCatching { com.aurora.proxy.vpn.AuroraVpnService.stopBlocking() }
 
         val currentPid = ProcessHandle.current().pid()
@@ -838,6 +881,7 @@ object AppUpdateManager {
             if (downloadUrl.isBlank()) continue
 
             val score = if (DesktopPlatform.isLinux) {
+                val runningAppImage = !System.getenv("APPIMAGE").isNullOrBlank()
                 val isTarGz = lower.endsWith(".tar.gz") || lower.endsWith(".tgz")
                 val hasLinux = lower.contains("linux")
                 val matchesArch = if (isArm64) {
@@ -851,6 +895,8 @@ object AppUpdateManager {
                     lower.contains("arm64") || lower.contains("aarch64")
                 }
                 when {
+                    runningAppImage && lower.endsWith(".appimage") && matchesArch -> 110
+                    runningAppImage && lower.endsWith(".appimage") && !mismatchesArch -> 105
                     isTarGz && hasLinux && matchesArch -> 100
                     isTarGz && hasLinux && !mismatchesArch -> 90
                     isTarGz && !mismatchesArch -> 80
@@ -915,7 +961,9 @@ object AppUpdateManager {
                     output.flush()
                 }
             }
-            if (downloaded <= 0L) throw IllegalStateException("Пустой файл обновления")
+            if (downloaded <= 0L) {
+                throw IllegalStateException(localized("Пустой файл обновления", "Downloaded update file is empty"))
+            }
             onProgress(1f)
         } finally {
             conn.disconnect()
@@ -942,13 +990,15 @@ object AppUpdateManager {
             if (code in 301..308) {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()
-                if (location.isNullOrBlank()) throw IllegalStateException("Пустой редирект ($code)")
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException(localized("Пустой редирект ($code)", "Empty redirect ($code)"))
+                }
                 currentUrl = URL(URL(currentUrl), location).toString()
             } else {
                 return conn
             }
         }
-        throw IllegalStateException("Слишком много редиректов")
+        throw IllegalStateException(localized("Слишком много редиректов", "Too many redirects"))
     }
 
     private fun isRemoteNewer(remoteCode: Long, remoteName: String, localCode: Long, localName: String): Boolean {
@@ -958,14 +1008,22 @@ object AppUpdateManager {
     }
 
     private fun compareSemVer(a: String, b: String): Int {
-        val partsA = a.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
-        val partsB = b.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+        val coreA = a.substringBefore('-').substringBefore('+')
+        val coreB = b.substringBefore('-').substringBefore('+')
+        val partsA = coreA.split('.', '_').mapNotNull { it.toIntOrNull() }
+        val partsB = coreB.split('.', '_').mapNotNull { it.toIntOrNull() }
         val maxLen = maxOf(partsA.size, partsB.size)
         for (i in 0 until maxLen) {
             val va = partsA.getOrElse(i) { 0 }
             val vb = partsB.getOrElse(i) { 0 }
             if (va != vb) return va.compareTo(vb)
         }
-        return 0
+        val preA = a.substringAfter('-', "")
+        val preB = b.substringAfter('-', "")
+        return when {
+            preA.isEmpty() && preB.isNotEmpty() -> 1
+            preA.isNotEmpty() && preB.isEmpty() -> -1
+            else -> preA.compareTo(preB)
+        }
     }
 }

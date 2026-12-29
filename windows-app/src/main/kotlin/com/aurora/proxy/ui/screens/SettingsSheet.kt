@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,6 +129,7 @@ private data class InstalledApp(
     val icon: ImageBitmap?
 )
 
+@Volatile
 private var cachedInstalledApps: List<InstalledApp>? = null
 
 private fun extractExeIcon(exePath: String): ImageBitmap? {
@@ -156,18 +158,23 @@ private fun decodeIconFile(file: File): ImageBitmap? {
     val lower = file.name.lowercase()
     if (lower.endsWith(".svg")) {
         return runCatching {
-            val data = org.jetbrains.skia.Data.makeFromBytes(file.readBytes())
-            val svg = org.jetbrains.skia.svg.SVGDOM(data)
             val dim = 64
-            svg.setContainerSize(dim.toFloat(), dim.toFloat())
-            val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(dim, dim)
-            svg.render(surface.canvas)
-            val snap = surface.makeImageSnapshot()
-            snap.toComposeImageBitmap()
+            org.jetbrains.skia.Data.makeFromBytes(file.readBytes()).use { data ->
+                val svg = org.jetbrains.skia.svg.SVGDOM(data)
+                svg.setContainerSize(dim.toFloat(), dim.toFloat())
+                org.jetbrains.skia.Surface.makeRasterN32Premul(dim, dim).use { surface ->
+                    svg.render(surface.canvas)
+                    surface.makeImageSnapshot().use { snap ->
+                        snap.toComposeImageBitmap()
+                    }
+                }
+            }
         }.getOrNull()
     }
     return runCatching {
-        org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
+        org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).use { img ->
+            img.toComposeImageBitmap()
+        }
     }.getOrNull()
 }
 
@@ -180,6 +187,9 @@ private fun loadLinuxAppIcon(iconName: String): ImageBitmap? {
     val home = System.getProperty("user.home").orEmpty()
     val themeBases = listOf(
         File(home, ".local/share/icons/hicolor"),
+        File(home, ".local/share/flatpak/exports/share/icons/hicolor"),
+        File("/var/lib/flatpak/exports/share/icons/hicolor"),
+        File("/usr/local/share/icons/hicolor"),
         File("/usr/share/icons/hicolor"),
         File("/usr/share/icons/Papirus"),
         File("/usr/share/icons/Adwaita"),
@@ -200,6 +210,17 @@ private fun loadLinuxAppIcon(iconName: String): ImageBitmap? {
                     if (f.isFile) {
                         decodeIconFile(f)?.let { return it }
                     }
+                }
+            }
+        }
+        // Breeze/Papirus also use <theme>/apps/<size>/<icon>
+        for (sz in listOf("64", "48", "32")) {
+            val dir = File(base, "apps/$sz")
+            if (!dir.isDirectory) continue
+            for (ext in exts) {
+                val f = File(dir, if (clean.endsWith(ext, ignoreCase = true)) clean else "$clean$ext")
+                if (f.isFile) {
+                    decodeIconFile(f)?.let { return it }
                 }
             }
         }
@@ -232,7 +253,8 @@ fun SettingsSheet(
     onNetworkFlagsChange: (NetworkToggleFlags) -> Unit,
     onDismiss: () -> Unit,
     initialPage: Int = 0,
-    onProtectionChanged: (ProtectionConfig) -> Unit = {}
+    onProtectionChanged: (ProtectionConfig) -> Unit = {},
+    onConnectionModeChanged: (ConnectionMode) -> Unit = {}
 ) {
     val palette = LocalAuroraPalette.current
     val context = LocalContext.current
@@ -254,6 +276,7 @@ fun SettingsSheet(
     fun updateConnectionMode(updated: ConnectionMode) {
         connectionMode = updated
         NetworkRouting.saveConnectionMode(context, updated)
+        onConnectionModeChanged(updated)
     }
 
     fun updateSplit(updated: SplitConfig) {
@@ -363,6 +386,7 @@ private fun SettingsMainPage(
     val palette = LocalAuroraPalette.current
     val strings = LocalStrings.current
     val context = LocalContext.current
+    val latestVisualConfig by rememberUpdatedState(visualConfig)
 
     Column(
         modifier = Modifier
@@ -530,7 +554,7 @@ private fun SettingsMainPage(
                             )
                         },
                         onValueChangeFinished = {
-                            AuroraVisualConfig.save(context, visualConfig, sync = true)
+                            AuroraVisualConfig.save(context, latestVisualConfig, sync = true)
                         },
                         valueRange = 0f..1f,
                         colors = SliderDefaults.colors(
@@ -614,7 +638,7 @@ private fun SettingsMainPage(
                                     onVisualConfigChange(visualConfig.copy(ambientDensity = it.toInt()))
                                 },
                                 onValueChangeFinished = {
-                                    AuroraVisualConfig.save(context, visualConfig, sync = true)
+                                    AuroraVisualConfig.save(context, latestVisualConfig, sync = true)
                                 },
                                 valueRange = 15f..120f,
                                 colors = SliderDefaults.colors(
@@ -633,6 +657,46 @@ private fun SettingsMainPage(
         SettingsLabel(strings.sectionNetwork)
         LiquidGlassCard(shape = RoundedCornerShape(24.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = strings.connectionModeTitle,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    AuroraSegmented(
+                        items = listOf(strings.connectionModeProxy, strings.connectionModeTun),
+                        selectedIndex = if (connectionMode == ConnectionMode.TUN) 1 else 0,
+                        onSelect = { index ->
+                            onConnectionModeChange(
+                                if (index == 1) ConnectionMode.TUN else ConnectionMode.SYSTEM_PROXY
+                            )
+                        }
+                    )
+                    Text(
+                        text = when {
+                            connectionMode == ConnectionMode.TUN && DesktopPlatform.isLinux -> strings.connectionModeTunHintLinux
+                            connectionMode == ConnectionMode.TUN -> strings.connectionModeTunHintWindows
+                            else -> strings.connectionModeProxyHint
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    val vpnConnected by com.aurora.proxy.vpn.AuroraVpnService.isConnectedFlow.collectAsState()
+                    if (vpnConnected) {
+                        Text(
+                            text = strings.connectionModeReconnectHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accentGlow
+                        )
+                    }
+                }
+                SettingsDivider()
                 NetworkEntryRow(
                     title = strings.splitTunnelTitle,
                     subtitle = when (splitConfig.mode) {
@@ -1024,6 +1088,7 @@ private fun PlayerSettingsPage(
     val palette = LocalAuroraPalette.current
     val strings = LocalStrings.current
     val context = LocalContext.current
+    val latestPlayerVisualConfig by rememberUpdatedState(visualConfig)
 
     Column(
         modifier = Modifier
@@ -1136,7 +1201,7 @@ private fun PlayerSettingsPage(
                                 onVisualConfigChange(visualConfig.copy(playerVolume = it))
                             },
                             onValueChangeFinished = {
-                                AuroraVisualConfig.save(context, visualConfig, sync = true)
+                                AuroraVisualConfig.save(context, latestPlayerVisualConfig, sync = true)
                             },
                             valueRange = 0f..1f,
                             colors = SliderDefaults.colors(

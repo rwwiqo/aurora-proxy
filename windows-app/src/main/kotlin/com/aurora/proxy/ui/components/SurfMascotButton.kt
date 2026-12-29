@@ -56,6 +56,7 @@ import androidx.compose.ui.util.lerp as lerpFloat
 import com.aurora.proxy.ui.theme.AuroraPalette
 import com.aurora.proxy.ui.theme.LocalAuroraConfig
 import com.aurora.proxy.ui.theme.LocalAuroraPalette
+import com.aurora.proxy.ui.theme.LocalWindowActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -117,6 +118,7 @@ fun SurfMascotButton(
 ) {
     val palette = LocalAuroraPalette.current
     val config = LocalAuroraConfig.current
+    val isWindowActive = LocalWindowActive.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
@@ -128,9 +130,9 @@ fun SurfMascotButton(
         label = "pressScale"
     )
 
-    val infinite = rememberInfiniteTransition(label = "surfik")
+    val infinite = if (isWindowActive) rememberInfiniteTransition(label = "surfik") else null
 
-    val breatheState = infinite.animateFloat(
+    val breatheState = infinite?.animateFloat(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -146,7 +148,8 @@ fun SurfMascotButton(
         label = "orbitSpeed"
     )
     val orbitState = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isWindowActive) {
+        if (!isWindowActive) return@LaunchedEffect
         var last = 0L
         while (true) {
             withFrameNanos { now ->
@@ -159,7 +162,7 @@ fun SurfMascotButton(
         }
     }
 
-    val dustCycleState = infinite.animateFloat(
+    val dustCycleState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -169,7 +172,7 @@ fun SurfMascotButton(
         label = "dustCycle"
     )
 
-    val waveState = infinite.animateFloat(
+    val waveState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -200,8 +203,8 @@ fun SurfMascotButton(
         label = "lookY"
     )
 
-    LaunchedEffect(isConnected, config.showMascot) {
-        if (!config.showMascot) return@LaunchedEffect
+    LaunchedEffect(isConnected, config.showMascot, isWindowActive) {
+        if (!config.showMascot || !isWindowActive) return@LaunchedEffect
         val rng = Random(System.nanoTime())
         while (true) {
             delay(1900L + rng.nextLong(0, 2100))
@@ -215,8 +218,8 @@ fun SurfMascotButton(
     val blinkAnim = remember { Animatable(1f) }
     val winkAnim = remember { Animatable(0f) }
     val winkSideState = remember { mutableIntStateOf(0) }
-    LaunchedEffect(isConnected, config.showMascot) {
-        if (!config.showMascot) return@LaunchedEffect
+    LaunchedEffect(isConnected, config.showMascot, isWindowActive) {
+        if (!config.showMascot || !isWindowActive) return@LaunchedEffect
         val rng = Random(System.nanoTime() xor 0x5EED)
         while (true) {
             delay(2300L + rng.nextLong(0, 3400))
@@ -650,33 +653,36 @@ fun SurfMascotButton(
                 celebrate.animateTo(0.55f, tween(280, easing = FastOutSlowInEasing))
                 celebrate.animateTo(0f, tween(340, easing = FastOutSlowInEasing))
             }
-            startPriorityTrick {
-                resetGestureState()
-                val rng = Random(System.nanoTime() xor 0xD15C)
-                val direction = if (rng.nextBoolean()) -1f else 1f
-                val roll = rng.nextFloat()
+            if (config.showMascot) {
+                startPriorityTrick {
+                    resetGestureState()
+                    val rng = Random(System.nanoTime() xor 0xD15C)
+                    val direction = if (rng.nextBoolean()) -1f else 1f
+                    val roll = rng.nextFloat()
 
-                when {
-                    roll < 0.42f -> triggerDisconnectFarewell(direction)
-                    roll < 0.72f -> triggerSleepyTwirl(direction)
-                    else -> triggerWhooshSpin(direction)
-                }
-                if (shapeMorph.value > 0.01f) {
-                    shapeMorph.animateTo(
-                        0f,
-                        tween(440, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
-                    )
+                    when {
+                        roll < 0.42f -> triggerDisconnectFarewell(direction)
+                        roll < 0.72f -> triggerSleepyTwirl(direction)
+                        else -> triggerWhooshSpin(direction)
+                    }
+                    if (shapeMorph.value > 0.01f) {
+                        shapeMorph.animateTo(
+                            0f,
+                            tween(440, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+                        )
+                    }
                 }
             }
         }
     }
 
-    LaunchedEffect(config.showMascot, isConnected) {
+    LaunchedEffect(config.showMascot, isConnected, isWindowActive) {
         if (!config.showMascot) {
             trickJobRef[0]?.cancel()
             shapeMorph.animateTo(0f, tween(260))
             return@LaunchedEffect
         }
+        if (!isWindowActive) return@LaunchedEffect
         val rng = Random(System.nanoTime() xor 0xBADA)
         while (true) {
             delay(5400L + rng.nextLong(0, 3600))
@@ -805,11 +811,12 @@ fun SurfMascotButton(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.size(252.dp)) {
+            if (size.minDimension <= 1f) return@Canvas
             val pressScale = pressScaleState.value
-            val breathe = breatheState.value
+            val breathe = breatheState?.value ?: 0f
             val orbit = orbitState.floatValue
-            val dustCycle = dustCycleState.value
-            val wave = waveState.value
+            val dustCycle = dustCycleState?.value ?: 0f
+            val wave = waveState?.value ?: 0f
             val lookX = lookXState.value
             val lookY = lookYState.value
             val orbGlow = orbGlowState.value
@@ -2150,8 +2157,9 @@ fun SurfMascotFace(
 ) {
     val palette = LocalAuroraPalette.current
     val config = LocalAuroraConfig.current
-    val infinite = rememberInfiniteTransition(label = "miniSurfik")
-    val breatheState = infinite.animateFloat(
+    val isWindowActive = LocalWindowActive.current
+    val infinite = if (isWindowActive) rememberInfiniteTransition(label = "miniSurfik") else null
+    val breatheState = infinite?.animateFloat(
         initialValue = -1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -2160,7 +2168,7 @@ fun SurfMascotFace(
         ),
         label = "miniBreathe"
     )
-    val ringState = infinite.animateFloat(
+    val ringState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -2171,7 +2179,8 @@ fun SurfMascotFace(
     )
 
     val blinkAnim = remember { Animatable(1f) }
-    LaunchedEffect(isConnected) {
+    LaunchedEffect(isConnected, isWindowActive) {
+        if (!isWindowActive) return@LaunchedEffect
         val rng = Random(System.nanoTime())
         while (true) {
             delay(2800L + rng.nextLong(0, 3200))
@@ -2197,8 +2206,9 @@ fun SurfMascotFace(
     val miniMouthPath = remember { Path() }
 
     Canvas(modifier = modifier.size(size)) {
-        val breathe = breatheState.value
-        val ring = ringState.value
+        if (this.size.minDimension <= 1f) return@Canvas
+        val breathe = breatheState?.value ?: 0f
+        val ring = ringState?.value ?: 0f
         val blink = blinkAnim.value
         val connectedness = connectednessState.value
         val glow = glowState.value

@@ -1338,6 +1338,7 @@ private fun PlayerAuroraBackdrop(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
         val t = phaseState.floatValue
 
         val cx1 = w * (0.20f + 0.08f * sin(t))
@@ -1466,6 +1467,7 @@ private fun PlayerAmbientParticles(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
         val t = timeState.floatValue
         val pType = particleType
         val tint = when (pType) {
@@ -1622,7 +1624,7 @@ private fun PlayerSeekBar(
                     radius = baseRadius,
                     center = Offset(cx, size.height / 2f)
                 )
-            } else if (clamped > 0.01f) {
+            } else if (clamped > 0.01f && size.width > hPx) {
                 val tipX = (size.width * clamped).coerceIn(hPx / 2f, size.width - hPx / 2f)
                 drawCircle(
                     color = palette.accentGlow.copy(alpha = 0.38f),
@@ -1669,6 +1671,7 @@ private fun EqualizerBars(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
         val gap = w / (barCount * 2f)
         val barW = ((w - gap * (barCount - 1)) / barCount).coerceAtLeast(1.5.dp.toPx())
         val radius = CornerRadius(barW / 2f, barW / 2f)

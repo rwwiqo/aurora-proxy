@@ -63,7 +63,7 @@ object VpnManager {
                 host = profile.optString("host"),
                 port = profile.optInt("port")
             )
-            val connectionMode = ConnectionMode.SYSTEM_PROXY
+            val connectionMode = com.aurora.proxy.data.NetworkRouting.loadConnectionMode(context)
             val splitConfig = com.aurora.proxy.data.NetworkRouting.loadSplit(context)
             val protection = com.aurora.proxy.data.NetworkRouting.loadProtection(context)
             val isRu = isRussian(context)
@@ -94,7 +94,7 @@ object VpnManager {
     fun disconnect(context: Context): Result<String> {
         return try {
             AuroraVpnService.stop()
-            Result.success("VPN отключён")
+            Result.success(if (isRussian(context)) "VPN отключён" else "VPN disconnected")
         } catch (e: Exception) {
             AuroraVpnService.appendLog("Disconnect failed: ${e.message}")
             Result.failure(e)
@@ -119,19 +119,20 @@ object VpnManager {
         val isUdpProto = normalizedProto in setOf("hysteria2", "hy2", "hysteria", "hy", "tuic", "wireguard", "wg")
 
         return try {
-            val dnsStart = System.currentTimeMillis()
-            val addr = InetAddress.getByName(host)
-            val dnsElapsed = (System.currentTimeMillis() - dnsStart).toInt()
+            val cleanHost = host.trim().removePrefix("[").removeSuffix("]")
+            val dnsStart = System.nanoTime()
+            val addr = InetAddress.getByName(cleanHost)
+            val dnsElapsed = ((System.nanoTime() - dnsStart) / 1_000_000L).toInt()
 
-            val tcpStart = System.currentTimeMillis()
+            val tcpStart = System.nanoTime()
             try {
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress(addr, port), timeoutMs)
                 }
-                val rtt = (System.currentTimeMillis() - tcpStart).toInt().coerceAtLeast(1)
+                val rtt = ((System.nanoTime() - tcpStart) / 1_000_000L).toInt().coerceAtLeast(1)
                 ServerPingResult.Reachable(latencyMs = rtt, isUdpProbe = false)
             } catch (e: ConnectException) {
-                val rtt = (System.currentTimeMillis() - tcpStart).toInt().coerceAtLeast(1)
+                val rtt = ((System.nanoTime() - tcpStart) / 1_000_000L).toInt().coerceAtLeast(1)
                 if (isUdpProto) {
 
                     ServerPingResult.Reachable(latencyMs = rtt, isUdpProbe = true)
@@ -142,7 +143,7 @@ object VpnManager {
                 if (isUdpProto && dnsElapsed in 1 until timeoutMs) {
 
                     val probePort = if (port != 443) 443 else 80
-                    val fallbackStart = System.currentTimeMillis()
+                    val fallbackStart = System.nanoTime()
                     val fallbackReachable = runCatching {
                         Socket().use { s ->
                             s.connect(InetSocketAddress(addr, probePort), 2000)
@@ -150,7 +151,7 @@ object VpnManager {
                         true
                     }.getOrElse { ex -> ex is ConnectException }
                     if (fallbackReachable) {
-                        val rtt = (System.currentTimeMillis() - fallbackStart).toInt().coerceAtLeast(1)
+                        val rtt = ((System.nanoTime() - fallbackStart) / 1_000_000L).toInt().coerceAtLeast(1)
                         return ServerPingResult.Reachable(latencyMs = rtt, isUdpProbe = true)
                     }
                 }
@@ -219,8 +220,9 @@ object VpnManager {
             }.distinct()
 
             val splitProcesses = splitConfig.packages
-                .map { it.trim() }
+                .map { it.trim().substringAfterLast('/').substringAfterLast('\\') }
                 .filter { it.isNotEmpty() }
+                .distinct()
             val hasSplitExclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.EXCLUDE && splitProcesses.isNotEmpty()
             val hasSplitInclude = splitConfig.mode == com.aurora.proxy.data.SplitMode.INCLUDE && splitProcesses.isNotEmpty()
             val localDomainSuffixes = listOf("local", "lan", "home.arpa", "internal", "localhost")
@@ -286,8 +288,16 @@ object VpnManager {
                     put("set_system_proxy", connectionMode == ConnectionMode.SYSTEM_PROXY && DesktopPlatform.isWindows)
                 })
             })
+            val isWireGuardEndpoint = proxyOutbound.optString("type").equals("wireguard", ignoreCase = true)
+            if (isWireGuardEndpoint) {
+                put("endpoints", JSONArray().apply {
+                    put(normalizeWireGuardEndpoint(proxyOutbound))
+                })
+            }
             put("outbounds", JSONArray().apply {
-                put(proxyOutbound)
+                if (!isWireGuardEndpoint) {
+                    put(proxyOutbound)
+                }
                 for (hop in extraOutbounds) {
                     put(hop)
                 }
@@ -615,6 +625,36 @@ object VpnManager {
         }
     }
 
+    private fun normalizeWireGuardEndpoint(ob: JSONObject): JSONObject {
+        if (ob.has("peers")) {
+            return JSONObject(ob.toString()).apply {
+                put("type", "wireguard")
+                put("tag", "proxy")
+            }
+        }
+        val peer = JSONObject().apply {
+            put("address", ob.optString("server"))
+            put("port", ob.optInt("server_port", 51820))
+            val pubKey = ob.optString("peer_public_key").ifBlank { ob.optString("public_key") }
+            if (pubKey.isNotBlank()) put("public_key", pubKey)
+            val psk = ob.optString("pre_shared_key")
+            if (psk.isNotBlank()) put("pre_shared_key", psk)
+            ob.optJSONArray("reserved")?.let { put("reserved", it) }
+            put("allowed_ips", JSONArray(listOf("0.0.0.0/0", "::/0")))
+        }
+        return JSONObject().apply {
+            put("type", "wireguard")
+            put("tag", "proxy")
+            val addr = ob.optJSONArray("local_address") ?: ob.optJSONArray("address") ?: JSONArray(listOf("10.0.0.2/32"))
+            put("address", addr)
+            val privKey = ob.optString("private_key")
+            if (privKey.isNotBlank()) put("private_key", privKey)
+            val mtu = ob.optInt("mtu", 0)
+            if (mtu > 0) put("mtu", mtu)
+            put("peers", JSONArray().apply { put(peer) })
+        }
+    }
+
     private fun buildWireGuardOutbound(
         host: String,
         port: Int,
@@ -623,24 +663,31 @@ object VpnManager {
     ): JSONObject {
         val privateKey = userInfo.ifBlank { param(params, "privateKey").ifBlank { param(params, "private_key") } }
         val peerPublicKey = param(params, "publickey").ifBlank { param(params, "public_key") }
+        val preSharedKey = param(params, "presharedkey").ifBlank { param(params, "pre_shared_key") }
         val addressRaw = param(params, "address").ifBlank { "10.0.0.2/32" }
         val addresses = addressRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
         return JSONObject().apply {
             put("type", "wireguard")
             put("tag", "proxy")
-            put("server", host)
-            put("server_port", port)
-            put("local_address", JSONArray(addresses))
+            put("address", JSONArray(addresses))
             put("private_key", privateKey)
-            put("peer_public_key", peerPublicKey)
             val mtu = param(params, "mtu").toIntOrNull()
             if (mtu != null && mtu > 0) put("mtu", mtu)
-            val reserved = param(params, "reserved")
-            if (reserved.isNotBlank()) {
-                val nums = reserved.split(",").mapNotNull { it.trim().toIntOrNull() }
-                if (nums.size == 3) put("reserved", JSONArray(nums))
-            }
+            put("peers", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("address", host)
+                    put("port", port)
+                    put("public_key", peerPublicKey)
+                    if (preSharedKey.isNotBlank()) put("pre_shared_key", preSharedKey)
+                    put("allowed_ips", JSONArray(listOf("0.0.0.0/0", "::/0")))
+                    val reserved = param(params, "reserved")
+                    if (reserved.isNotBlank()) {
+                        val nums = reserved.split(",").mapNotNull { it.trim().toIntOrNull() }
+                        if (nums.size == 3) put("reserved", JSONArray(nums))
+                    }
+                })
+            })
         }
     }
 

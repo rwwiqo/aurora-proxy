@@ -124,11 +124,11 @@ object DesktopTray {
         get() = linuxNativeRunning.get()
 
     fun loadBaseAppIcon(): BufferedImage {
-        val stream = Thread.currentThread().contextClassLoader.getResourceAsStream("aurora-proxy.png")
+        val stream = Thread.currentThread().contextClassLoader?.getResourceAsStream("aurora-proxy.png")
+            ?: DesktopTray::class.java.classLoader?.getResourceAsStream("aurora-proxy.png")
         if (stream != null) {
-            runCatching {
-                stream.use { return javax.imageio.ImageIO.read(it) }
-            }
+            val loaded = runCatching { stream.use { javax.imageio.ImageIO.read(it) } }.getOrNull()
+            if (loaded != null) return loaded
         }
         val size = 64
         val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
@@ -243,7 +243,7 @@ object DesktopTray {
         callbacks: TrayCallbacks
     ): Boolean {
         if (!DesktopPlatform.isLinux) return false
-        val iconImg = renderTrayIcon(baseIcon, snapshot.connected, size = 32)
+        val iconImg = renderTrayIcon(baseIcon, snapshot.connected, size = 64)
         val started = AuroraCore.trayStart(
             stateJson = snapshot.toNativeJson(),
             iconArgb = toArgb32Bytes(iconImg),
@@ -268,7 +268,7 @@ object DesktopTray {
 
     fun updateLinuxNative(snapshot: TraySnapshot, baseIcon: BufferedImage) {
         if (!linuxNativeRunning.get()) return
-        val iconImg = renderTrayIcon(baseIcon, snapshot.connected, size = 32)
+        val iconImg = renderTrayIcon(baseIcon, snapshot.connected, size = 64)
         AuroraCore.trayUpdate(
             stateJson = snapshot.toNativeJson(),
             iconArgb = toArgb32Bytes(iconImg),
@@ -331,7 +331,10 @@ object DesktopTray {
 
     private fun runDbusCheck(cmd: List<String>): Boolean {
         return runCatching {
-            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val proc = ProcessBuilder(cmd)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
             val finished = proc.waitFor(1200, TimeUnit.MILLISECONDS)
             if (!finished) {
                 proc.destroyForcibly()
@@ -343,13 +346,19 @@ object DesktopTray {
 
     private fun runDbusOutputContains(cmd: List<String>, needle: String): Boolean {
         return runCatching {
-            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader().readText()
+            val proc = ProcessBuilder(cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            val outFuture = java.util.concurrent.CompletableFuture.supplyAsync {
+                runCatching { proc.inputStream.bufferedReader(Charsets.UTF_8).readText() }.getOrDefault("")
+            }
             val finished = proc.waitFor(1200, TimeUnit.MILLISECONDS)
             if (!finished) {
                 proc.destroyForcibly()
+                outFuture.cancel(true)
                 return false
             }
+            val out = runCatching { outFuture.get(300, TimeUnit.MILLISECONDS) }.getOrDefault("")
             proc.exitValue() == 0 && out.contains(needle, ignoreCase = true)
         }.getOrDefault(false)
     }
