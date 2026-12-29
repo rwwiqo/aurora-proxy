@@ -59,6 +59,9 @@ object AuroraVpnService {
     private var singBoxProcess: Process? = null
 
     @Volatile
+    private var stoppingIntentional: Boolean = false
+
+    @Volatile
     private var activePort: Int = VpnManager.LOCAL_PROXY_PORT
 
     @Volatile
@@ -233,6 +236,7 @@ object AuroraVpnService {
                 }
 
                 val proc = pb.start()
+                stoppingIntentional = false
                 singBoxProcess = proc
 
                 Thread({
@@ -248,8 +252,11 @@ object AuroraVpnService {
                     synchronized(lock) {
                         if (singBoxProcess === proc) {
                             val code = runCatching { proc.exitValue() }.getOrNull()
-                            if (isConnected && code != null && code != 0) {
-                                _lastErrorFlow.value = "sing-box exited with code $code"
+                            if (isConnected && !stoppingIntentional && code != null && code != 0) {
+                                val detail = _recentLogsFlow.value
+                                    .lastOrNull { it.contains("FATAL", ignoreCase = true) || it.contains("ERROR", ignoreCase = true) }
+                                    ?: "sing-box exited with code $code"
+                                _lastErrorFlow.value = detail
                             }
                             if (systemProxyApplied || activeConnectionMode == ConnectionMode.SYSTEM_PROXY || proxyFlagFile.exists()) {
                                 disableSystemProxy(notify = true, sync = false)
@@ -337,6 +344,7 @@ object AuroraVpnService {
     }
 
     private fun stopInternal(notifyProxy: Boolean = true, syncProxyNotify: Boolean = false) {
+        stoppingIntentional = true
         val proc = singBoxProcess
         singBoxProcess = null
         val hadProcess = proc != null

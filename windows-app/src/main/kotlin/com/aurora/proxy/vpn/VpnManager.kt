@@ -244,7 +244,6 @@ object VpnManager {
                     })
                 })
                 put("strategy", "prefer_ipv4")
-                put("independent_cache", true)
                 put("final", if (hasSplitInclude) "dns-direct" else "dns-remote")
                 put("rules", JSONArray().apply {
                     put(JSONObject().apply {
