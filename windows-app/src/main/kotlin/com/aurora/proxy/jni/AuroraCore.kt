@@ -10,32 +10,69 @@ object AuroraCore {
     }
 
     private fun loadNativeLibrary() {
-        val libFileName = if (DesktopPlatform.isWindows) "aurora_jni.dll" else "libaurora_jni.so"
-        val outFile = File(DesktopPlatform.binDir, libFileName)
-        val stampFile = File(DesktopPlatform.binDir, "aurora_jni.ver")
         val expectedVer = "1.1.0"
-        val needExtract = !outFile.exists() || !stampFile.exists() ||
-            runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
-        if (needExtract) {
-            val stream = AuroraCore::class.java.getResourceAsStream("/native/$libFileName")
-            if (stream != null) {
-                stream.use { input ->
-                    outFile.outputStream().use { output ->
-                        input.copyTo(output, 8192)
-                    }
+        val resourceName = if (DesktopPlatform.isWindows) "aurora_jni.dll" else "libaurora_jni.so"
+        val versionedName = if (DesktopPlatform.isWindows) {
+            "aurora_jni_$expectedVer.dll"
+        } else {
+            "libaurora_jni_$expectedVer.so"
+        }
+        val outFile = File(DesktopPlatform.binDir, versionedName)
+        val stampFile = File(DesktopPlatform.binDir, "aurora_jni_$expectedVer.ver")
+
+        // Best-effort cleanup of older versioned native libs
+        runCatching {
+            DesktopPlatform.binDir.listFiles()?.forEach { f ->
+                val n = f.name
+                if ((n.startsWith("aurora_jni") || n.startsWith("libaurora_jni")) &&
+                    n != versionedName && n != stampFile.name
+                ) {
+                    runCatching { f.delete() }
                 }
-                runCatching { stampFile.writeText(expectedVer, Charsets.UTF_8) }
             }
         }
-        if (outFile.exists()) {
-            System.load(outFile.absolutePath)
+
+        val resourceBytes = AuroraCore::class.java.getResourceAsStream("/native/$resourceName")
+            ?.use { it.readBytes() }
+
+        val needExtract = resourceBytes != null && (
+            !outFile.exists() ||
+                outFile.length() != resourceBytes.size.toLong() ||
+                runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
+            )
+
+        var targetFile = outFile
+        if (needExtract && resourceBytes != null) {
+            val extracted = runCatching {
+                outFile.writeBytes(resourceBytes)
+                runCatching { stampFile.writeText(expectedVer, Charsets.UTF_8) }
+                true
+            }.getOrDefault(false)
+            if (!extracted) {
+                // File may be locked by another running instance on Windows; extract to a PID-scoped copy.
+                val pid = ProcessHandle.current().pid()
+                val fallbackName = if (DesktopPlatform.isWindows) {
+                    "aurora_jni_${expectedVer}_$pid.dll"
+                } else {
+                    "libaurora_jni_${expectedVer}_$pid.so"
+                }
+                val fallbackFile = File(DesktopPlatform.binDir, fallbackName)
+                runCatching {
+                    fallbackFile.writeBytes(resourceBytes)
+                    fallbackFile.deleteOnExit()
+                    targetFile = fallbackFile
+                }
+            }
+        }
+        if (targetFile.exists()) {
+            System.load(targetFile.absolutePath)
             return
         }
         if (DesktopPlatform.isLinux) {
             val devCandidates = listOf(
-                File("src/main/resources/native/$libFileName"),
-                File("../rust-jni/target/release/$libFileName"),
-                File("rust-jni/target/release/$libFileName")
+                File("src/main/resources/native/$resourceName"),
+                File("../rust-jni/target/release/$resourceName"),
+                File("rust-jni/target/release/$resourceName")
             )
             val found = devCandidates.firstOrNull { it.exists() }
             if (found != null) {
