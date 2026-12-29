@@ -89,7 +89,7 @@ Download the latest `aurora-proxy-*-linux-x86_64.tar.gz` from [**GitHub Releases
 
 ```bash
 tar -xzf aurora-proxy-*-linux-x86_64.tar.gz
-cd aurora-proxy-*
+cd aurora-proxy
 ./bin/"Aurora Proxy"
 ```
 
