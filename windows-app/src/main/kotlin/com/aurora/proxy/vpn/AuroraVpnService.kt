@@ -16,6 +16,8 @@ import java.net.Socket
 import java.net.URI
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -58,8 +60,8 @@ object AuroraVpnService {
     @Volatile
     private var singBoxProcess: Process? = null
 
-    @Volatile
-    private var stoppingIntentional: Boolean = false
+    private val intentionalStops: MutableSet<Process> =
+        Collections.synchronizedSet(Collections.newSetFromMap(IdentityHashMap()))
 
     @Volatile
     private var activePort: Int = VpnManager.LOCAL_PROXY_PORT
@@ -149,7 +151,7 @@ object AuroraVpnService {
         synchronized(lock) {
             val hadPrevious = isConnected || singBoxProcess != null
             stopInternal(notifyProxy = false)
-            killOrphanedSingBoxIfNeeded(localPort, forceScan = true)
+            killOrphanedSingBoxIfNeeded(localPort, forceScan = false)
             clearError()
             activePort = localPort
             activeConnectionMode = connectionMode
@@ -184,33 +186,6 @@ object AuroraVpnService {
 
             appendLog("Starting sing-box [${connectionMode.value}] ($serverProtocol: $serverName @ $serverHost:$serverPort)")
 
-            val checkExit = runCatching {
-                val checkProc = ProcessBuilder(singBoxExe.absolutePath, "check", "-c", cfgFile.absolutePath)
-                    .redirectErrorStream(true)
-                    .start()
-                val checkOut = checkProc.inputStream.bufferedReader().readText()
-                val finished = checkProc.waitFor(5, TimeUnit.SECONDS)
-                if (!finished) {
-                    checkProc.destroyForcibly()
-                    val err = "sing-box check timed out"
-                    appendLog("CONFIG ERROR: $err")
-                    return failEarly(err)
-                }
-                val code = checkProc.exitValue()
-                if (code != 0) {
-                    val err = checkOut.lines().lastOrNull { it.isNotBlank() } ?: "sing-box check failed ($code)"
-                    appendLog("CONFIG ERROR: $err")
-                    return failEarly(err)
-                }
-                code
-            }
-            if (checkExit.isFailure) {
-                val ex = checkExit.exceptionOrNull()!!
-                _lastErrorFlow.value = ex.message
-                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged(sync = false)
-                return Result.failure(ex)
-            }
-
             if (connectionMode == ConnectionMode.TUN && DesktopPlatform.isWindows && !isWindowsAdmin()) {
                 val msg = if (isRu) {
                     "Режим туннеля (TUN) на Windows требует запуска Aurora Proxy от имени администратора. Запустите от администратора или выберите «Системный прокси» в настройках."
@@ -236,10 +211,10 @@ object AuroraVpnService {
                 }
 
                 val proc = pb.start()
-                stoppingIntentional = false
                 singBoxProcess = proc
 
                 Thread({
+                    val wasIntentional: () -> Boolean = { intentionalStops.contains(proc) }
                     runCatching {
                         BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).useLines { lines ->
                             lines.forEach { line ->
@@ -249,12 +224,17 @@ object AuroraVpnService {
                             }
                         }
                     }
+                    val intentional = wasIntentional()
+                    intentionalStops.remove(proc)
                     synchronized(lock) {
                         if (singBoxProcess === proc) {
                             val code = runCatching { proc.exitValue() }.getOrNull()
-                            if (isConnected && !stoppingIntentional && code != null && code != 0) {
+                            if (isConnected && !intentional && code != null && code != 0) {
                                 val detail = _recentLogsFlow.value
-                                    .lastOrNull { it.contains("FATAL", ignoreCase = true) || it.contains("ERROR", ignoreCase = true) }
+                                    .lastOrNull {
+                                        it.contains("FATAL", ignoreCase = true) ||
+                                            it.contains("ERROR", ignoreCase = true)
+                                    }
                                     ?: "sing-box exited with code $code"
                                 _lastErrorFlow.value = detail
                             }
@@ -344,8 +324,10 @@ object AuroraVpnService {
     }
 
     private fun stopInternal(notifyProxy: Boolean = true, syncProxyNotify: Boolean = false) {
-        stoppingIntentional = true
         val proc = singBoxProcess
+        if (proc != null) {
+            intentionalStops.add(proc)
+        }
         singBoxProcess = null
         val hadProcess = proc != null
         val wasConnected = isConnected

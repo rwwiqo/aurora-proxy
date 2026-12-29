@@ -1153,6 +1153,86 @@ private fun DrawScope.drawMascotHalo(
         scale(scaleX = scaleX, scaleY = scaleY, pivot = center)
         rotate(totalRotation, pivot = center)
     }) {
+        if (shapeMorph <= 0.008f) {
+            drawCircle(
+                color = lerp(
+                    palette.glassBorder.copy(alpha = 0.18f),
+                    palette.accentGlow.copy(alpha = 0.30f),
+                    connectedness
+                ),
+                radius = ringRadius,
+                center = center,
+                style = Stroke(width = 1.25.dp.toPx())
+            )
+            val sweepDeg = if (isConnecting) 187.2f else 151.2f
+            val startDeg = (orbit % 360f) - 90f
+            val endDeg = startDeg + sweepDeg
+            val startRad = (startDeg * PI / 180.0).toFloat()
+            val endRad = (endDeg * PI / 180.0).toFloat()
+            val tailPos = Offset(center.x + cos(startRad) * ringRadius, center.y + sin(startRad) * ringRadius)
+            val headPos = Offset(center.x + cos(endRad) * ringRadius, center.y + sin(endRad) * ringRadius)
+            val arcTopLeft = Offset(center.x - ringRadius, center.y - ringRadius)
+            val arcSize = Size(ringRadius * 2f, ringRadius * 2f)
+            val glowStroke = Stroke(
+                width = if (isConnected || isConnecting) 3.0.dp.toPx() else 2.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawArc(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        palette.accent.copy(alpha = if (isConnected || isConnecting) 0.14f else 0.06f),
+                        palette.accent.copy(alpha = if (isConnected || isConnecting) 0.72f else 0.34f),
+                        palette.accentGlow.copy(alpha = if (isConnected || isConnecting) 0.98f else 0.58f)
+                    ),
+                    start = tailPos,
+                    end = headPos
+                ),
+                startAngle = startDeg,
+                sweepAngle = sweepDeg,
+                useCenter = false,
+                topLeft = arcTopLeft,
+                size = arcSize,
+                style = glowStroke
+            )
+            val headGlowAlpha = (0.38f + 0.46f * connectedness + 0.35f * connectingness).coerceIn(0f, 0.95f)
+            drawCircle(
+                color = palette.accentGlow.copy(alpha = headGlowAlpha * 0.30f),
+                radius = 7.2.dp.toPx(),
+                center = headPos
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = headGlowAlpha),
+                radius = 2.4.dp.toPx(),
+                center = headPos
+            )
+            val secondAlpha = (0.28f * connectedness + 0.68f * connectingness).coerceIn(0f, 0.85f)
+            if (secondAlpha > 0.04f) {
+                val oppStartDeg = (((orbit + 180f) % 360f)) - 90f
+                val oppSweepDeg = if (isConnecting) 115.2f else 64.8f
+                val oppEndDeg = oppStartDeg + oppSweepDeg
+                val oppStartRad = (oppStartDeg * PI / 180.0).toFloat()
+                val oppEndRad = (oppEndDeg * PI / 180.0).toFloat()
+                val oppTailPos = Offset(center.x + cos(oppStartRad) * ringRadius, center.y + sin(oppStartRad) * ringRadius)
+                val oppHeadPos = Offset(center.x + cos(oppEndRad) * ringRadius, center.y + sin(oppEndRad) * ringRadius)
+                drawArc(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            palette.auroraB.copy(alpha = secondAlpha * 0.75f),
+                            palette.accentGlow.copy(alpha = secondAlpha)
+                        ),
+                        start = oppTailPos,
+                        end = oppHeadPos
+                    ),
+                    startAngle = oppStartDeg,
+                    sweepAngle = oppSweepDeg,
+                    useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
+                    style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        } else {
         applyMascotShapePath(haloPath, center, ringRadius, shapeMorph, unitShapeCoords)
 
         // Subtle outer track rim
@@ -1252,6 +1332,7 @@ private fun DrawScope.drawMascotHalo(
                     )
                 )
             }
+        }
         }
     }
 }

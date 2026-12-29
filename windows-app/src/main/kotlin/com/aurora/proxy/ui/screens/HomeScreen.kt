@@ -307,6 +307,7 @@ fun HomeScreen(
 
     fun startVpnConnection(profileIndex: Int = -1) {
         actionError = null
+        AuroraVpnService.clearError()
         tunnelTestStatus = null
         isConnectingLocal = true
         scope.launch {
@@ -559,6 +560,8 @@ fun HomeScreen(
     LaunchedEffect(isVpnConnected) {
         if (isVpnConnected) {
             isConnectingLocal = false
+            actionError = null
+            AuroraVpnService.clearError()
             tunnelTestStatus = null
             tunnelTestIsError = false
         }
@@ -830,7 +833,11 @@ fun HomeScreen(
                             if (now - lastToggleAtMs[0] < 700L || isConnectingLocal) return@SurfMascotButton
                             lastToggleAtMs[0] = now
                             if (isVpnConnected) {
-                                VpnManager.disconnect(context)
+                                actionError = null
+                                AuroraVpnService.clearError()
+                                scope.launch(Dispatchers.IO) {
+                                    VpnManager.disconnect(context)
+                                }
                             } else {
                                 requestConnect(displayIndex ?: 0)
                             }
@@ -1098,19 +1105,45 @@ fun HomeScreen(
                 }
 
                 val displayedError = actionError ?: serviceError ?: snapshotState.error
+                LaunchedEffect(displayedError) {
+                    if (displayedError != null) {
+                        delay(6500)
+                        actionError = null
+                        AuroraVpnService.clearError()
+                    }
+                }
                 if (displayedError != null) {
                     LiquidGlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 10.dp),
-                        shape = RoundedCornerShape(16.dp)
+                        shape = RoundedCornerShape(16.dp),
+                        onClick = {
+                            actionError = null
+                            AuroraVpnService.clearError()
+                        }
                     ) {
-                        Text(
-                            text = displayedError,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = displayedError,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "✕",
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(start = 10.dp)
+                            )
+                        }
                     }
                 }
 

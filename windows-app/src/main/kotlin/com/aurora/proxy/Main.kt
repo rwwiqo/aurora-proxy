@@ -169,12 +169,12 @@ fun main(args: Array<String>) {
         val context = DesktopContext.instance
         val initialVisualConfig = AuroraVisualConfig.load(context)
 
-        val storagePath = DesktopPlatform.dataDir.absolutePath + "/aurora"
-        AuroraCore.init(storagePath)
-        AuroraVpnService.cleanupStaleStateOnStartup()
-        SubscriptionRepository.deduplicateExistingProfiles()
-        SubscriptionRepository.restoreSelectedServer(context)
-        AppUpdateManager.init(context)
+        val storagePath = remember { DesktopPlatform.dataDir.absolutePath + "/aurora" }
+        remember {
+            AuroraCore.init(storagePath)
+            AppUpdateManager.init(context)
+            true
+        }
 
         val baseIcon = remember { DesktopTray.loadBaseAppIcon() }
         val windowIconPainter = remember(baseIcon) { BitmapPainter(baseIcon.toComposeImageBitmap()) }
@@ -206,6 +206,19 @@ fun main(args: Array<String>) {
         val hasAwtTray = remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
 
         var quickServers by remember { mutableStateOf<List<com.aurora.proxy.platform.TrayServerEntry>>(emptyList()) }
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                AuroraVpnService.cleanupStaleStateOnStartup()
+                val changed = SubscriptionRepository.deduplicateExistingProfiles()
+                SubscriptionRepository.restoreSelectedServer(context)
+                if (changed) {
+                    javax.swing.SwingUtilities.invokeLater {
+                        homeRefreshTrigger++
+                        trayRefreshTick++
+                    }
+                }
+            }
+        }
         LaunchedEffect(isConnected, activeServer, homeRefreshTrigger, trayRefreshTick) {
             quickServers = withContext(Dispatchers.IO) {
                 DesktopTray.loadQuickServers(context, limit = 10)
