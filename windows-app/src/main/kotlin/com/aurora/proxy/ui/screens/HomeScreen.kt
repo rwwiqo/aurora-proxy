@@ -1635,14 +1635,16 @@ fun HomeScreen(
                                         .size(32.dp)
                                         .clip(CircleShape)
                                         .clickable {
-                                            favoriteSources = SubscriptionRepository.toggleFavoriteSource(
-                                                context,
-                                                profile.source
-                                            )
+                                            val src = profile.source
+                                            val updated = if (src in favoriteSources) favoriteSources - src else favoriteSources + src
+                                            favoriteSources = updated
                                             if (selectedSubFilter == "__favorites__" &&
-                                                snapshotState.profiles.none { it.source in favoriteSources }
+                                                snapshotState.profiles.none { it.source in updated }
                                             ) {
                                                 selectedSubFilter = null
+                                            }
+                                            scope.launch(Dispatchers.IO) {
+                                                SubscriptionRepository.toggleFavoriteSource(context, src)
                                             }
                                         },
                                     contentAlignment = Alignment.Center

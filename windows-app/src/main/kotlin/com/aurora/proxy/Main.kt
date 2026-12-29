@@ -78,6 +78,7 @@ import com.aurora.proxy.vpn.VpnManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private object SingleInstance {
     private var lockFileChannel: java.nio.channels.FileChannel? = null
@@ -200,12 +201,15 @@ fun main(args: Array<String>) {
         val activeServer by AuroraVpnService.activeServerNameFlow.collectAsState()
         val isRu = visualConfig.language != "en"
 
-        var connectionMode by remember { mutableStateOf(NetworkRouting.loadConnectionMode(context)) }
+        var connectionMode by remember { mutableStateOf(ConnectionMode.SYSTEM_PROXY) }
         var useLinuxNativeTray by remember { mutableStateOf(false) }
         val hasAwtTray = remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
 
-        val quickServers = remember(isConnected, activeServer, homeRefreshTrigger, trayRefreshTick) {
-            DesktopTray.loadQuickServers(context, limit = 10)
+        var quickServers by remember { mutableStateOf<List<com.aurora.proxy.platform.TrayServerEntry>>(emptyList()) }
+        LaunchedEffect(isConnected, activeServer, homeRefreshTrigger, trayRefreshTick) {
+            quickServers = withContext(Dispatchers.IO) {
+                DesktopTray.loadQuickServers(context, limit = 10)
+            }
         }
         val serverLabel = activeServer?.takeIf { it.isNotBlank() }
             ?: quickServers.firstOrNull { it.active }?.name
@@ -368,22 +372,12 @@ fun main(args: Array<String>) {
             }
         }
 
-        // Sync Linux SNI tray icon, tooltip, and menu on any state change
+        // Sync Linux SNI tray icon, tooltip, and menu on IO thread (never block UI composition)
         LaunchedEffect(useLinuxNativeTray, traySnapshot) {
             if (useLinuxNativeTray) {
-                DesktopTray.updateLinuxNative(traySnapshot, baseIcon)
-            }
-        }
-
-        // Keep connectionMode in sync if changed inside SettingsSheet
-        LaunchedEffect(isWindowVisible, isConnected, openSettingsTrigger) {
-            connectionMode = NetworkRouting.loadConnectionMode(context)
-        }
-
-        LaunchedEffect(isWindowVisible) {
-            if (!isWindowVisible) {
-                delay(350)
-                System.gc()
+                withContext(Dispatchers.IO) {
+                    DesktopTray.updateLinuxNative(traySnapshot, baseIcon)
+                }
             }
         }
 

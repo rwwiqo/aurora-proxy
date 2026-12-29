@@ -352,6 +352,46 @@ fun AuroraAmbientBackground(
                     startY = 0f,
                     endY = 1f
                 )
+                val ribbonBrush1 = Brush.verticalGradient(
+                    0f to palette.auroraA,
+                    0.5f to palette.auroraB.copy(alpha = 0.42f),
+                    1f to Color.Transparent,
+                    startY = 0f,
+                    endY = h * 0.42f
+                )
+                val ribbonBrush2 = Brush.verticalGradient(
+                    0f to palette.auroraB,
+                    0.55f to palette.accent.copy(alpha = 0.36f),
+                    1f to Color.Transparent,
+                    startY = h * 0.05f,
+                    endY = h * 0.55f
+                )
+                val ribbonBrush3 = Brush.verticalGradient(
+                    0f to palette.accentGlow,
+                    1f to Color.Transparent,
+                    startY = 0f,
+                    endY = h * 0.32f
+                )
+                val centerGlowRadius = (w * 0.82f).coerceAtLeast(1f)
+                val centerGlowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        palette.accent,
+                        palette.accentDeep.copy(alpha = 0.36f),
+                        Color.Transparent
+                    ),
+                    center = Offset.Zero,
+                    radius = centerGlowRadius
+                )
+                val bottomGlowRadius = (w * 0.72f).coerceAtLeast(1f)
+                val bottomGlowCenter = Offset(w * 1.02f, h * 0.86f)
+                val bottomGlowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        palette.auroraB,
+                        Color.Transparent
+                    ),
+                    center = bottomGlowCenter,
+                    radius = bottomGlowRadius
+                )
 
                 val particleColor = when (config.particleType) {
                     "sakura" -> Color(0xFFFFB3D4)
@@ -397,36 +437,22 @@ fun AuroraAmbientBackground(
 
                     drawPath(
                         path = ribbon1,
-                        brush = Brush.verticalGradient(
-                            0f to palette.auroraA.copy(alpha = ribbonAlpha),
-                            0.5f to palette.auroraB.copy(alpha = ribbonAlpha * 0.42f),
-                            1f to Color.Transparent,
-                            startY = 0f,
-                            endY = h * 0.42f
-                        ),
+                        brush = ribbonBrush1,
+                        alpha = ribbonAlpha,
                         style = ribbonStroke1,
                         blendMode = BlendMode.Screen
                     )
                     drawPath(
                         path = ribbon2,
-                        brush = Brush.verticalGradient(
-                            0f to palette.auroraB.copy(alpha = ribbonAlpha * 0.82f),
-                            0.55f to palette.accent.copy(alpha = ribbonAlpha * 0.30f),
-                            1f to Color.Transparent,
-                            startY = h * 0.05f,
-                            endY = h * 0.55f
-                        ),
+                        brush = ribbonBrush2,
+                        alpha = ribbonAlpha * 0.82f,
                         style = ribbonStroke2,
                         blendMode = BlendMode.Screen
                     )
                     drawPath(
                         path = ribbon3,
-                        brush = Brush.verticalGradient(
-                            0f to palette.accentGlow.copy(alpha = ribbonAlpha * 0.62f),
-                            1f to Color.Transparent,
-                            startY = 0f,
-                            endY = h * 0.32f
-                        ),
+                        brush = ribbonBrush3,
+                        alpha = ribbonAlpha * 0.62f,
                         style = ribbonStroke3,
                         blendMode = BlendMode.Screen
                     )
@@ -489,31 +515,20 @@ fun AuroraAmbientBackground(
 
                     val centerX = w * 0.5f + cos(drift * 0.9f) * w * 0.035f
                     val centerY = h * 0.36f + sin(drift * 0.7f) * h * 0.02f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.accent.copy(alpha = glowStrength),
-                                palette.accentDeep.copy(alpha = glowStrength * 0.36f),
-                                Color.Transparent
-                            ),
-                            center = Offset(centerX, centerY),
-                            radius = (w * 0.82f).coerceAtLeast(1f)
-                        ),
-                        center = Offset(centerX, centerY),
-                        radius = w * 0.82f
-                    )
+                    withTransform({ translate(centerX, centerY) }) {
+                        drawCircle(
+                            brush = centerGlowBrush,
+                            center = Offset.Zero,
+                            radius = centerGlowRadius,
+                            alpha = glowStrength
+                        )
+                    }
 
                     drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.auroraB.copy(alpha = glowStrength * 0.32f),
-                                Color.Transparent
-                            ),
-                            center = Offset(w * 1.02f, h * 0.86f),
-                            radius = (w * 0.72f).coerceAtLeast(1f)
-                        ),
-                        center = Offset(w * 1.02f, h * 0.86f),
-                        radius = w * 0.72f
+                        brush = bottomGlowBrush,
+                        center = bottomGlowCenter,
+                        radius = bottomGlowRadius,
+                        alpha = glowStrength * 0.32f
                     )
 
                     // Outward aurora ripple on VPN connect

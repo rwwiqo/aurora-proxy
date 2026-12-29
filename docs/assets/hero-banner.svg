@@ -95,12 +95,6 @@
       <rect x="230" y="0" width="108" height="32" rx="16" fill="#1b1838" stroke="#a78bfa" stroke-opacity="0.45"/>
       <circle cx="248" cy="16" r="4" fill="#a78bfa"/>
       <text x="260" y="21" fill="#ede9fe">Android</text>
-
-      <rect x="350" y="0" width="188" height="32" rx="16" fill="#111827" stroke="#ffffff" stroke-opacity="0.18"/>
-      <text x="368" y="21" fill="#cbd5e1">TUN &amp; System Proxy</text>
-
-      <rect x="550" y="0" width="154" height="32" rx="16" fill="#111827" stroke="#ffffff" stroke-opacity="0.18"/>
-      <text x="568" y="21" fill="#cbd5e1">10+ Protocols</text>
     </g>
   </g>
 </svg>

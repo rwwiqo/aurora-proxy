@@ -44,8 +44,8 @@ compose.desktop {
         jvmArgs(
             "-XX:+UseG1GC",
             "-XX:MaxGCPauseMillis=5",
-            "-Xms24m",
-            "-Xmx256m",
+            "-Xms64m",
+            "-Xmx320m",
             "-XX:MaxMetaspaceSize=128m",
             "-XX:ReservedCodeCacheSize=64m",
             "-Xss512k",
