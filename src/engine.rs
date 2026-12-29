@@ -168,4 +168,82 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn activate_out_of_bounds_and_deactivate() {
+        let core = Core::new();
+        assert!(core.activate(0).is_err());
+        core.import("vless://a@1.1.1.1:443#Only");
+        assert!(core.activate(1).is_err());
+        assert!(core.activate(0).is_ok());
+        assert_eq!(core.snapshot().active, Some(0));
+        core.deactivate();
+        assert_eq!(core.snapshot().active, None);
+    }
+
+    #[test]
+    fn remove_profile_before_and_after_active_index() {
+        let core = Core::new();
+        core.import(
+            "vless://a@1.1.1.1:443#A\nvless://b@2.2.2.2:443#B\nvless://c@3.3.3.3:443#C\nvless://d@4.4.4.4:443#D",
+        );
+        core.activate(1).unwrap();
+
+        // Removing after active leaves active unchanged
+        assert!(core.remove_profile(3));
+        assert_eq!(core.snapshot().active, Some(1));
+        assert_eq!(core.snapshot().profiles[1].name, "B");
+
+        // Removing before active shifts active down by 1
+        assert!(core.remove_profile(0));
+        assert_eq!(core.snapshot().active, Some(0));
+        assert_eq!(core.snapshot().profiles[0].name, "B");
+    }
+
+    #[test]
+    fn concurrent_atomic_saves_never_corrupt_files() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("aurora_concurrent_{}", std::process::id()));
+        let core = Arc::new(Core::new());
+        core.import("vless://a@1.1.1.1:443#A\ntrojan://b@2.2.2.2:443#B");
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let core_c = Arc::clone(&core);
+            let dir_c = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                let ps = ProfileStore::new(dir_c.join("profiles.json"));
+                let cs = ConfigStore::new(dir_c.join("config.json"));
+                for _ in 0..5 {
+                    let _ = core_c.save_profiles(&ps);
+                    let mut cfg = ClientConfig::default();
+                    cfg.ambient.density = 50 + i;
+                    core_c.update_config(cfg);
+                    let _ = core_c.save_config(&cs);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let ps = ProfileStore::new(dir.join("profiles.json"));
+        let cs = ConfigStore::new(dir.join("config.json"));
+        let loaded_profiles = ps.load().unwrap();
+        let loaded_cfg = cs.load().unwrap();
+        assert_eq!(loaded_profiles.len(), 2);
+        assert!(loaded_cfg.ambient.density >= 50);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_store_files_return_defaults() {
+        let dir = std::env::temp_dir().join(format!("aurora_missing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ps = ProfileStore::new(dir.join("none_profiles.json"));
+        let cs = ConfigStore::new(dir.join("none_config.json"));
+        assert!(ps.load().unwrap().is_empty());
+        assert_eq!(cs.load().unwrap().theme_id, "cobalt");
+    }
 }

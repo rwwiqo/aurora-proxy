@@ -6,6 +6,9 @@ use std::panic;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(target_os = "linux")]
+mod linux_tray;
+
 static CORE: OnceLock<Core> = OnceLock::new();
 static STORAGE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -233,6 +236,20 @@ mod tests {
             assert!(dir.join("profiles.json").exists());
 
             assert_eq!(aurora_deactivate(), 0);
+
+            // Edge cases: null pointers, bad JSON, out-of-bounds activation/removal
+            let null_import = take_and_free(aurora_import(std::ptr::null()));
+            assert!(null_import.contains("\"imported\":0"));
+
+            let bad_profile = CString::new("{not_a_profile").unwrap();
+            let add_err = take_and_free(aurora_add_profile(bad_profile.as_ptr()));
+            assert!(add_err.contains("\"error\""));
+
+            let oob_act = take_and_free(aurora_activate(999_999));
+            assert!(oob_act.contains("\"error\""));
+
+            let oob_rem = take_and_free(aurora_remove_profile(999_999));
+            assert!(oob_rem.contains("\"removed\":false"));
         }
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -242,8 +259,10 @@ mod tests {
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod desktop_jni {
     use super::*;
-    use jni::objects::{JClass, JString};
-    use jni::sys::{jint, jlong, jstring};
+    use jni::objects::{JByteArray, JClass, JString};
+    use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE};
+    #[cfg(target_os = "linux")]
+    use jni::sys::JNI_TRUE;
     use jni::JNIEnv;
 
     fn jstr_to_cstring(env: &mut JNIEnv, s: JString) -> CString {
@@ -382,6 +401,109 @@ mod desktop_jni {
     ) {
         if ptr != 0 {
             aurora_free_string(ptr as *mut c_char);
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_aurora_proxy_jni_AuroraCore_nativeTrayStart(
+        mut env: JNIEnv,
+        _class: JClass,
+        state_json: JString,
+        icon_argb: JByteArray,
+        width: jint,
+        height: jint,
+    ) -> jboolean {
+        #[cfg(target_os = "linux")]
+        {
+            let json_str: String = env
+                .get_string(&state_json)
+                .map(|g| g.into())
+                .unwrap_or_default();
+            let bytes = if icon_argb.is_null() {
+                Vec::new()
+            } else {
+                env.convert_byte_array(&icon_argb).unwrap_or_default()
+            };
+            let ok = panic::catch_unwind(|| {
+                crate::linux_tray::start(&json_str, bytes, width, height)
+            })
+            .unwrap_or(false);
+            if ok { JNI_TRUE } else { JNI_FALSE }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&mut env, state_json, icon_argb, width, height);
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_aurora_proxy_jni_AuroraCore_nativeTrayUpdate(
+        mut env: JNIEnv,
+        _class: JClass,
+        state_json: JString,
+        icon_argb: JByteArray,
+        width: jint,
+        height: jint,
+    ) -> jboolean {
+        #[cfg(target_os = "linux")]
+        {
+            let json_str: String = env
+                .get_string(&state_json)
+                .map(|g| g.into())
+                .unwrap_or_default();
+            let bytes = if icon_argb.is_null() {
+                Vec::new()
+            } else {
+                env.convert_byte_array(&icon_argb).unwrap_or_default()
+            };
+            let ok = panic::catch_unwind(|| {
+                crate::linux_tray::update(&json_str, bytes, width, height)
+            })
+            .unwrap_or(false);
+            if ok { JNI_TRUE } else { JNI_FALSE }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&mut env, state_json, icon_argb, width, height);
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_aurora_proxy_jni_AuroraCore_nativeTrayPollEvent(
+        env: JNIEnv,
+        _class: JClass,
+        timeout_ms: jint,
+    ) -> jstring {
+        #[cfg(target_os = "linux")]
+        {
+            let ev = panic::catch_unwind(|| crate::linux_tray::poll_event(timeout_ms))
+                .ok()
+                .flatten();
+            match ev {
+                Some(s) => env
+                    .new_string(s)
+                    .map(|js| js.into_raw())
+                    .unwrap_or(std::ptr::null_mut()),
+                None => std::ptr::null_mut(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (env, timeout_ms);
+            std::ptr::null_mut()
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_aurora_proxy_jni_AuroraCore_nativeTrayStop(
+        _env: JNIEnv,
+        _class: JClass,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = panic::catch_unwind(crate::linux_tray::stop);
         }
     }
 }

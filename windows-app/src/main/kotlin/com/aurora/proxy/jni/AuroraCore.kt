@@ -13,7 +13,7 @@ object AuroraCore {
         val libFileName = if (DesktopPlatform.isWindows) "aurora_jni.dll" else "libaurora_jni.so"
         val outFile = File(DesktopPlatform.binDir, libFileName)
         val stampFile = File(DesktopPlatform.binDir, "aurora_jni.ver")
-        val expectedVer = "0.6.0"
+        val expectedVer = "1.1.0"
         val needExtract = !outFile.exists() || !stampFile.exists() ||
             runCatching { stampFile.readText(Charsets.UTF_8).trim() }.getOrNull() != expectedVer
         if (needExtract) {
@@ -56,6 +56,10 @@ object AuroraCore {
     @JvmStatic external fun nativeUpdateConfig(configJson: String): String
     @JvmStatic external fun nativeSaveProfiles(): String
     @JvmStatic external fun freeString(ptr: Long)
+    @JvmStatic external fun nativeTrayStart(stateJson: String, iconArgb: ByteArray, width: Int, height: Int): Boolean
+    @JvmStatic external fun nativeTrayUpdate(stateJson: String, iconArgb: ByteArray, width: Int, height: Int): Boolean
+    @JvmStatic external fun nativeTrayPollEvent(timeoutMs: Int): String?
+    @JvmStatic external fun nativeTrayStop()
 
     fun init(storagePath: String): Result<String> = runCatching { nativeInit(storagePath) }
     fun import(text: String): Result<String> = runCatching { nativeImport(text) }
@@ -66,4 +70,17 @@ object AuroraCore {
     fun snapshot(): Result<String> = runCatching { nativeSnapshot() }
     fun updateConfig(configJson: String): Result<String> = runCatching { nativeUpdateConfig(configJson) }
     fun saveProfiles(): Result<String> = runCatching { nativeSaveProfiles() }
+
+    fun trayStart(stateJson: String, iconArgb: ByteArray, width: Int, height: Int): Boolean =
+        runCatching { nativeTrayStart(stateJson, iconArgb, width, height) }.getOrDefault(false)
+
+    fun trayUpdate(stateJson: String, iconArgb: ByteArray, width: Int, height: Int): Boolean =
+        runCatching { nativeTrayUpdate(stateJson, iconArgb, width, height) }.getOrDefault(false)
+
+    fun trayPollEvent(timeoutMs: Int = 2000): String? =
+        runCatching { nativeTrayPollEvent(timeoutMs) }.getOrNull()
+
+    fun trayStop() {
+        runCatching { nativeTrayStop() }
+    }
 }

@@ -25,12 +25,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -47,10 +55,15 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import com.aurora.proxy.data.ConnectionMode
+import com.aurora.proxy.data.NetworkRouting
 import com.aurora.proxy.data.SubscriptionRepository
 import com.aurora.proxy.jni.AuroraCore
 import com.aurora.proxy.platform.DesktopContext
 import com.aurora.proxy.platform.DesktopPlatform
+import com.aurora.proxy.platform.DesktopTray
+import com.aurora.proxy.platform.TrayCallbacks
+import com.aurora.proxy.platform.TraySnapshot
 import com.aurora.proxy.ui.components.SurfMascotFace
 import com.aurora.proxy.ui.screens.HomeScreen
 import com.aurora.proxy.ui.screens.SubscriptionScreen
@@ -60,33 +73,11 @@ import com.aurora.proxy.ui.theme.AuroraProxyTheme
 import com.aurora.proxy.ui.theme.AuroraVisualConfig
 import com.aurora.proxy.ui.theme.LocalAuroraPalette
 import com.aurora.proxy.update.AppUpdateManager
-import androidx.compose.runtime.rememberCoroutineScope
 import com.aurora.proxy.vpn.AuroraVpnService
 import com.aurora.proxy.vpn.VpnManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-
-private fun createAppIconBitmap(): BufferedImage {
-    val stream = Thread.currentThread().contextClassLoader.getResourceAsStream("aurora-proxy.png")
-    if (stream != null) {
-        runCatching {
-            stream.use { return javax.imageio.ImageIO.read(it) }
-        }
-    }
-    val size = 64
-    val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
-    val g = img.createGraphics()
-    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    g.color = java.awt.Color(0x09, 0x0D, 0x16)
-    g.fillRoundRect(2, 2, size - 4, size - 4, 18, 18)
-    g.color = java.awt.Color(0x19, 0xB2, 0xFA)
-    g.fillOval(14, 14, size - 28, size - 28)
-    g.dispose()
-    return img
-}
 
 private object SingleInstance {
     private var lockFileChannel: java.nio.channels.FileChannel? = null
@@ -156,9 +147,8 @@ fun main(args: Array<String>) {
     }
 
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-        runCatching {
-            AuroraVpnService.stopBlocking()
-        }
+        runCatching { DesktopTray.stopLinuxNative() }
+        runCatching { AuroraVpnService.stopBlocking() }
         runCatching {
             val logFile = java.io.File(DesktopPlatform.dataDir, "crash.log")
             logFile.writeText(throwable.stackTraceToString(), Charsets.UTF_8)
@@ -175,137 +165,81 @@ fun main(args: Array<String>) {
     }
 
     application {
-    val context = DesktopContext.instance
-    val initialVisualConfig = AuroraVisualConfig.load(context)
+        val context = DesktopContext.instance
+        val initialVisualConfig = AuroraVisualConfig.load(context)
 
-    val storagePath = DesktopPlatform.dataDir.absolutePath + "/aurora"
-    AuroraCore.init(storagePath)
-    AuroraVpnService.cleanupStaleStateOnStartup()
-    SubscriptionRepository.deduplicateExistingProfiles()
-    SubscriptionRepository.restoreSelectedServer(context)
-    AppUpdateManager.init(context)
+        val storagePath = DesktopPlatform.dataDir.absolutePath + "/aurora"
+        AuroraCore.init(storagePath)
+        AuroraVpnService.cleanupStaleStateOnStartup()
+        SubscriptionRepository.deduplicateExistingProfiles()
+        SubscriptionRepository.restoreSelectedServer(context)
+        AppUpdateManager.init(context)
 
-    val iconPainter = remember { BitmapPainter(createAppIconBitmap().toComposeImageBitmap()) }
-    var visualConfig by remember { mutableStateOf(initialVisualConfig) }
-    var isWindowVisible by remember { mutableStateOf(true) }
-    var hasShownIntro by remember { mutableStateOf(false) }
-    var bringToFrontTrigger by remember { mutableIntStateOf(0) }
-    val windowState = rememberWindowState(size = DpSize(440.dp, 840.dp))
-    val trayState = rememberTrayState()
-    val hasSystemTray = remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
-    val trayScope = rememberCoroutineScope()
-    val isConnected by AuroraVpnService.isConnectedFlow.collectAsState()
-    val activeServer by AuroraVpnService.activeServerNameFlow.collectAsState()
-
-    LaunchedEffect(isWindowVisible) {
-        if (!isWindowVisible) {
-            delay(350)
-            System.gc()
+        val baseIcon = remember { DesktopTray.loadBaseAppIcon() }
+        val windowIconPainter = remember(baseIcon) { BitmapPainter(baseIcon.toComposeImageBitmap()) }
+        val connectedTrayPainter = remember(baseIcon) {
+            BitmapPainter(DesktopTray.renderTrayIcon(baseIcon, connected = true, size = 64).toComposeImageBitmap())
         }
-    }
-
-    val isRu = visualConfig.language != "en"
-    val serverLabel = activeServer?.takeIf { it.isNotBlank() }
-        ?: remember(isConnected) {
-            runCatching {
-                val raw = AuroraCore.snapshot().getOrNull() ?: return@runCatching null
-                val obj = org.json.JSONObject(raw)
-                val profiles = obj.optJSONArray("profiles") ?: return@runCatching null
-                if (profiles.length() == 0) return@runCatching null
-                val idx = if (!obj.isNull("active")) obj.optInt("active", 0) else 0
-                profiles.optJSONObject(idx.coerceIn(0, profiles.length() - 1))
-                    ?.optString("name")
-                    ?.takeIf { it.isNotBlank() }
-            }.getOrNull()
+        val disconnectedTrayPainter = remember(baseIcon) {
+            BitmapPainter(DesktopTray.renderTrayIcon(baseIcon, connected = false, size = 64).toComposeImageBitmap())
         }
 
-    LaunchedEffect(Unit) {
-        SingleInstance.startListening {
+        var visualConfig by remember { mutableStateOf(initialVisualConfig) }
+        var isWindowVisible by remember { mutableStateOf(true) }
+        var hasShownIntro by remember { mutableStateOf(false) }
+        var bringToFrontTrigger by remember { mutableIntStateOf(0) }
+        var openSettingsTrigger by remember { mutableIntStateOf(0) }
+        var openDiagnosticsTrigger by remember { mutableIntStateOf(0) }
+        var homeRefreshTrigger by remember { mutableIntStateOf(0) }
+        var trayRefreshTick by remember { mutableIntStateOf(0) }
+
+        val windowState = rememberWindowState(size = DpSize(440.dp, 840.dp))
+        val trayState = rememberTrayState()
+        val trayScope = rememberCoroutineScope()
+        val isConnected by AuroraVpnService.isConnectedFlow.collectAsState()
+        val activeServer by AuroraVpnService.activeServerNameFlow.collectAsState()
+        val isRu = visualConfig.language != "en"
+
+        var connectionMode by remember { mutableStateOf(NetworkRouting.loadConnectionMode(context)) }
+        var useLinuxNativeTray by remember { mutableStateOf(false) }
+        val hasAwtTray = remember { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
+
+        val quickServers = remember(isConnected, activeServer, homeRefreshTrigger, trayRefreshTick) {
+            DesktopTray.loadQuickServers(context, limit = 10)
+        }
+        val serverLabel = activeServer?.takeIf { it.isNotBlank() }
+            ?: quickServers.firstOrNull { it.active }?.name
+            ?: quickServers.firstOrNull()?.name
+
+        val traySnapshot = remember(
+            isConnected,
+            serverLabel,
+            connectionMode,
+            quickServers,
+            isWindowVisible,
+            isRu
+        ) {
+            TraySnapshot(
+                connected = isConnected,
+                activeServerName = serverLabel,
+                connectionMode = connectionMode,
+                servers = quickServers,
+                isWindowVisible = isWindowVisible,
+                isRu = isRu
+            )
+        }
+
+        fun showWindow() {
             javax.swing.SwingUtilities.invokeLater {
                 isWindowVisible = true
                 windowState.isMinimized = false
                 bringToFrontTrigger++
             }
         }
-    }
 
-    LaunchedEffect(Unit) {
-        if (java.awt.SystemTray.isSupported()) {
-            var attached = false
-            repeat(25) {
-                if (attached) return@repeat
-                val icons = java.awt.SystemTray.getSystemTray().trayIcons
-                if (icons.isNotEmpty()) {
-                    val icon = icons.last()
-                    icon.addMouseListener(object : java.awt.event.MouseAdapter() {
-                        override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                            if (javax.swing.SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1) {
-                                isWindowVisible = true
-                                windowState.isMinimized = false
-                                bringToFrontTrigger++
-                            }
-                        }
-                    })
-                    attached = true
-                } else {
-                    delay(100)
-                }
-            }
-        }
-    }
-
-    val statusText = when {
-        isConnected && serverLabel != null ->
-            if (isRu) "🟢 Подключено: $serverLabel" else "🟢 Connected: $serverLabel"
-        isConnected ->
-            if (isRu) "🟢 Подключено" else "🟢 Connected"
-        serverLabel != null ->
-            if (isRu) "⚪ Отключено • $serverLabel" else "⚪ Disconnected • $serverLabel"
-        else ->
-            if (isRu) "⚪ Отключено" else "⚪ Disconnected"
-    }
-
-    if (hasSystemTray) {
-    Tray(
-        state = trayState,
-        icon = iconPainter,
-        tooltip = if (isConnected && serverLabel != null) "Aurora Proxy — $serverLabel" else "Aurora Proxy",
-        onAction = {
-            isWindowVisible = true
-            windowState.isMinimized = false
-            bringToFrontTrigger++
-        },
-        menu = {
-            Item(statusText, enabled = false, onClick = {})
-            Separator()
-            if (isConnected) {
-                Item(if (isRu) "Переподключить (Reconnect)" else "Reconnect") {
-                    trayScope.launch(Dispatchers.IO) {
-                        AuroraVpnService.stopBlocking()
-                        VpnManager.connect(context)
-                    }
-                }
-                Item(if (isRu) "Отключить (Disconnect)" else "Disconnect") {
-                    trayScope.launch(Dispatchers.IO) {
-                        VpnManager.disconnect(context)
-                    }
-                }
-            } else {
-                Item(if (isRu) "Подключить (Connect)" else "Connect") {
-                    trayScope.launch(Dispatchers.IO) {
-                        VpnManager.connect(context)
-                    }
-                }
-            }
-            Separator()
-            Item(
-                if (isWindowVisible) {
-                    if (isRu) "Свернуть в трей" else "Hide Window"
-                } else {
-                    if (isRu) "Открыть Aurora Proxy" else "Open Aurora Proxy"
-                }
-            ) {
-                if (isWindowVisible) {
+        fun toggleWindowVisibility() {
+            javax.swing.SwingUtilities.invokeLater {
+                if (isWindowVisible && !windowState.isMinimized) {
                     isWindowVisible = false
                 } else {
                     isWindowVisible = true
@@ -313,195 +247,462 @@ fun main(args: Array<String>) {
                     bringToFrontTrigger++
                 }
             }
-            Item(if (isRu) "Выход" else "Quit") {
-                com.aurora.proxy.media.AuroraMediaController.shutdown()
-                AuroraVpnService.stopBlocking()
-                exitApplication()
-            }
         }
-    )
-    }
 
-    if (isWindowVisible) {
-    Window(
-        onCloseRequest = {
-            if (hasSystemTray) {
-                isWindowVisible = false
+        fun quitApp() {
+            DesktopTray.stopLinuxNative()
+            com.aurora.proxy.media.AuroraMediaController.shutdown()
+            AuroraVpnService.stopBlocking()
+            exitApplication()
+        }
+
+        fun canHideToTray(): Boolean {
+            return if (DesktopPlatform.isLinux) {
+                (useLinuxNativeTray && DesktopTray.hasLinuxTrayHost(forceRefresh = true)) || hasAwtTray
             } else {
-                com.aurora.proxy.media.AuroraMediaController.shutdown()
+                hasAwtTray
+            }
+        }
+
+        fun connectVpn(profileIndex: Int = -1) {
+            trayScope.launch(Dispatchers.IO) {
+                val res = VpnManager.connect(context, profileIndex)
+                if (res.isFailure) {
+                    val msg = res.exceptionOrNull()?.message
+                    if (!msg.isNullOrBlank()) DesktopPlatform.showToast(msg)
+                }
+                trayRefreshTick++
+            }
+        }
+
+        fun disconnectVpn() {
+            trayScope.launch(Dispatchers.IO) {
+                VpnManager.disconnect(context)
+                trayRefreshTick++
+            }
+        }
+
+        fun reconnectVpn(profileIndex: Int = -1) {
+            trayScope.launch(Dispatchers.IO) {
                 AuroraVpnService.stopBlocking()
-                exitApplication()
-            }
-        },
-        visible = true,
-        state = windowState,
-        title = "Aurora Proxy",
-        icon = iconPainter
-    ) {
-        LaunchedEffect(bringToFrontTrigger) {
-            if (bringToFrontTrigger > 0) {
-                window.isVisible = true
-                window.toFront()
-                window.requestFocus()
-            }
-        }
-        val toastMsg by DesktopPlatform.toastFlow.collectAsState()
-
-        LaunchedEffect(toastMsg) {
-            if (toastMsg != null) {
-                delay(2400)
-                DesktopPlatform.clearToast()
+                val res = VpnManager.connect(context, profileIndex)
+                if (res.isFailure) {
+                    val msg = res.exceptionOrNull()?.message
+                    if (!msg.isNullOrBlank()) DesktopPlatform.showToast(msg)
+                }
+                trayRefreshTick++
             }
         }
 
-        AuroraProxyTheme(visualConfig = visualConfig) {
-            Surface(color = MaterialTheme.colorScheme.background) {
-                var showSubscriptionScreen by remember { mutableStateOf(false) }
-                var refreshTrigger by remember { mutableIntStateOf(0) }
-                var pendingConnect by remember { mutableStateOf(false) }
+        fun toggleVpn() {
+            if (AuroraVpnService.isConnected) {
+                disconnectVpn()
+            } else {
+                connectVpn()
+            }
+        }
 
-                var showIntro by remember { mutableStateOf(!hasShownIntro) }
-                var introPopped by remember { mutableStateOf(hasShownIntro) }
-                val introScale by animateFloatAsState(
-                    targetValue = if (introPopped) 1f else 0.65f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
-                    label = "introScale"
+        fun selectServerFromTray(index: Int) {
+            trayScope.launch(Dispatchers.IO) {
+                AuroraCore.activate(index)
+                AuroraCore.saveProfiles()
+                if (AuroraVpnService.isConnected) {
+                    AuroraVpnService.stopBlocking()
+                }
+                val res = VpnManager.connect(context, index)
+                if (res.isFailure) {
+                    val msg = res.exceptionOrNull()?.message
+                    if (!msg.isNullOrBlank()) DesktopPlatform.showToast(msg)
+                }
+                javax.swing.SwingUtilities.invokeLater {
+                    homeRefreshTrigger++
+                    trayRefreshTick++
+                }
+            }
+        }
+
+        fun setModeFromTray(mode: ConnectionMode) {
+            connectionMode = mode
+            NetworkRouting.saveConnectionMode(context, mode)
+            if (AuroraVpnService.isConnected) {
+                reconnectVpn()
+            } else {
+                trayRefreshTick++
+            }
+        }
+
+        fun openDiagnosticsFromTray() {
+            javax.swing.SwingUtilities.invokeLater {
+                isWindowVisible = true
+                windowState.isMinimized = false
+                bringToFrontTrigger++
+                openDiagnosticsTrigger++
+            }
+        }
+
+        // Start native StatusNotifierItem (SNI) tray on Linux — works across Hyprland/Waybar,
+        // Quickshell, AGS, Sway, KDE Plasma, GNOME AppIndicator, XFCE, Cinnamon, i3/Polybar.
+        DisposableEffect(Unit) {
+            if (DesktopPlatform.isLinux) {
+                val started = DesktopTray.startLinuxNative(
+                    snapshot = traySnapshot,
+                    baseIcon = baseIcon,
+                    callbacks = object : TrayCallbacks {
+                        override fun onToggleWindow() = toggleWindowVisibility()
+                        override fun onToggleVpn() = toggleVpn()
+                        override fun onConnect() = connectVpn()
+                        override fun onReconnect() = reconnectVpn()
+                        override fun onDisconnect() = disconnectVpn()
+                        override fun onSelectServer(index: Int) = selectServerFromTray(index)
+                        override fun onSetMode(mode: ConnectionMode) = setModeFromTray(mode)
+                        override fun onOpenDiagnostics() = openDiagnosticsFromTray()
+                        override fun onQuit() {
+                            javax.swing.SwingUtilities.invokeLater { quitApp() }
+                        }
+                    }
                 )
-                LaunchedEffect(Unit) {
-                    if (!hasShownIntro) {
-                        introPopped = true
-                        AppUpdateManager.checkForUpdates(context, manual = false)
-                        delay(720)
-                        showIntro = false
-                        hasShownIntro = true
+                useLinuxNativeTray = started
+            }
+            onDispose {
+                DesktopTray.stopLinuxNative()
+            }
+        }
+
+        // Sync Linux SNI tray icon, tooltip, and menu on any state change
+        LaunchedEffect(useLinuxNativeTray, traySnapshot) {
+            if (useLinuxNativeTray) {
+                DesktopTray.updateLinuxNative(traySnapshot, baseIcon)
+            }
+        }
+
+        // Keep connectionMode in sync if changed inside SettingsSheet
+        LaunchedEffect(isWindowVisible, isConnected, openSettingsTrigger) {
+            connectionMode = NetworkRouting.loadConnectionMode(context)
+        }
+
+        LaunchedEffect(isWindowVisible) {
+            if (!isWindowVisible) {
+                delay(350)
+                System.gc()
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            SingleInstance.startListening {
+                showWindow()
+            }
+        }
+
+        // Left-click (show/hide) & middle-click (toggle VPN) for AWT/Windows tray
+        val useAwtTray = !useLinuxNativeTray && hasAwtTray
+        LaunchedEffect(useAwtTray) {
+            if (useAwtTray) {
+                var attached = false
+                repeat(25) {
+                    if (attached) return@repeat
+                    val icons = java.awt.SystemTray.getSystemTray().trayIcons
+                    if (icons.isNotEmpty()) {
+                        val icon = icons.last()
+                        icon.addMouseListener(object : java.awt.event.MouseAdapter() {
+                            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                                when {
+                                    javax.swing.SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1 -> {
+                                        showWindow()
+                                    }
+                                    javax.swing.SwingUtilities.isMiddleMouseButton(e) && e.clickCount == 1 -> {
+                                        toggleVpn()
+                                    }
+                                }
+                            }
+                        })
+                        attached = true
+                    } else {
+                        delay(100)
+                    }
+                }
+            }
+        }
+
+        if (useAwtTray) {
+            Tray(
+                state = trayState,
+                icon = if (isConnected) connectedTrayPainter else disconnectedTrayPainter,
+                tooltip = traySnapshot.tooltipTitle,
+                onAction = { showWindow() },
+                menu = {
+                    Item(traySnapshot.statusText, enabled = false, onClick = {})
+                    Separator()
+                    if (isConnected) {
+                        Item(if (isRu) "Переподключить (Reconnect)" else "Reconnect") {
+                            reconnectVpn()
+                        }
+                        Item(if (isRu) "Отключить (Disconnect)" else "Disconnect") {
+                            disconnectVpn()
+                        }
+                    } else {
+                        Item(if (isRu) "Подключить (Connect)" else "Connect") {
+                            connectVpn()
+                        }
+                    }
+                    if (quickServers.isNotEmpty()) {
+                        Menu(if (isRu) "Серверы" else "Servers") {
+                            quickServers.forEach { srv ->
+                                val mark = if (srv.active) "✓ " else "   "
+                                val star = if (srv.isFavorite) "★ " else ""
+                                Item("$mark$star${srv.name}") {
+                                    selectServerFromTray(srv.index)
+                                }
+                            }
+                        }
+                    }
+                    Menu(if (isRu) "Режим подключения" else "Connection mode") {
+                        Item(
+                            (if (connectionMode == ConnectionMode.SYSTEM_PROXY) "✓ " else "   ") +
+                                if (isRu) "Системный прокси" else "System Proxy"
+                        ) {
+                            setModeFromTray(ConnectionMode.SYSTEM_PROXY)
+                        }
+                        Item(
+                            (if (connectionMode == ConnectionMode.TUN) "✓ " else "   ") +
+                                if (isRu) "Системный туннель (TUN)" else "System Tunnel (TUN)"
+                        ) {
+                            setModeFromTray(ConnectionMode.TUN)
+                        }
+                    }
+                    Item(if (isRu) "Диагностика сети" else "Network Diagnostics") {
+                        openDiagnosticsFromTray()
+                    }
+                    Separator()
+                    Item(
+                        if (isWindowVisible) {
+                            if (isRu) "Свернуть в трей" else "Hide to Tray"
+                        } else {
+                            if (isRu) "Открыть Aurora Proxy" else "Open Aurora Proxy"
+                        }
+                    ) {
+                        toggleWindowVisibility()
+                    }
+                    Item(if (isRu) "Выход" else "Quit") {
+                        quitApp()
+                    }
+                }
+            )
+        }
+
+        if (isWindowVisible) {
+            Window(
+                onCloseRequest = {
+                    if (canHideToTray()) {
+                        isWindowVisible = false
+                    } else {
+                        quitApp()
+                    }
+                },
+                visible = true,
+                state = windowState,
+                title = "Aurora Proxy",
+                icon = windowIconPainter,
+                onPreviewKeyEvent = { event ->
+                    if (event.type == KeyEventType.KeyDown && event.isCtrlPressed) {
+                        when {
+                            event.key == Key.K || (event.isShiftPressed && event.key == Key.C) -> {
+                                toggleVpn()
+                                true
+                            }
+                            event.key == Key.R -> {
+                                if (AuroraVpnService.isConnected) reconnectVpn() else connectVpn()
+                                true
+                            }
+                            event.key == Key.D -> {
+                                openDiagnosticsTrigger++
+                                true
+                            }
+                            event.key == Key.Comma -> {
+                                openSettingsTrigger++
+                                true
+                            }
+                            event.key == Key.H -> {
+                                if (canHideToTray()) {
+                                    isWindowVisible = false
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
+            ) {
+                LaunchedEffect(bringToFrontTrigger) {
+                    if (bringToFrontTrigger > 0) {
+                        window.isVisible = true
+                        window.toFront()
+                        window.requestFocus()
+                    }
+                }
+                val toastMsg by DesktopPlatform.toastFlow.collectAsState()
+
+                LaunchedEffect(toastMsg) {
+                    if (toastMsg != null) {
+                        delay(2400)
+                        DesktopPlatform.clearToast()
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AnimatedContent(
-                        targetState = showSubscriptionScreen,
-                        transitionSpec = {
-                            if (targetState) {
-                                (slideInHorizontally(
-                                    animationSpec = tween(340, easing = FastOutSlowInEasing),
-                                    initialOffsetX = { it / 3 }
-                                ) + fadeIn(tween(280))).togetherWith(
-                                    slideOutHorizontally(
-                                        animationSpec = tween(320, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { -it / 5 }
-                                    ) + fadeOut(tween(220))
-                                )
-                            } else {
-                                (slideInHorizontally(
-                                    animationSpec = tween(340, easing = FastOutSlowInEasing),
-                                    initialOffsetX = { -it / 4 }
-                                ) + fadeIn(tween(280))).togetherWith(
-                                    slideOutHorizontally(
-                                        animationSpec = tween(320, easing = FastOutSlowInEasing),
-                                        targetOffsetX = { it / 3 }
-                                    ) + fadeOut(tween(220))
-                                )
-                            }
-                        },
-                        label = "screenTransition"
-                    ) { isSubScreen ->
-                        if (isSubScreen) {
-                            SubscriptionScreen(
-                                onBack = { showSubscriptionScreen = false },
-                                onSaved = { connectNow ->
-                                    refreshTrigger++
-                                    pendingConnect = connectNow
-                                    showSubscriptionScreen = false
-                                },
-                                onChanged = {
-                                    refreshTrigger++
-                                }
-                            )
-                        } else {
-                            HomeScreen(
-                                refreshTrigger = refreshTrigger,
-                                pendingConnect = pendingConnect,
-                                visualConfig = visualConfig,
-                                onVisualConfigChange = { updated ->
-                                    visualConfig = updated
-                                },
-                                onPendingConnectHandled = { pendingConnect = false },
-                                onAddSubscriptionClick = { showSubscriptionScreen = true }
-                            )
-                        }
-                    }
+                AuroraProxyTheme(visualConfig = visualConfig) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        var showSubscriptionScreen by remember { mutableStateOf(false) }
+                        var pendingConnect by remember { mutableStateOf(false) }
 
-                    AnimatedVisibility(
-                        visible = showIntro,
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(380, easing = FastOutSlowInEasing))
-                    ) {
-                        val palette = LocalAuroraPalette.current
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            palette.backgroundTop,
-                                            palette.backgroundMid,
-                                            palette.backgroundBottom
+                        var showIntro by remember { mutableStateOf(!hasShownIntro) }
+                        var introPopped by remember { mutableStateOf(hasShownIntro) }
+                        val introScale by animateFloatAsState(
+                            targetValue = if (introPopped) 1f else 0.65f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "introScale"
+                        )
+                        LaunchedEffect(Unit) {
+                            if (!hasShownIntro) {
+                                introPopped = true
+                                AppUpdateManager.checkForUpdates(context, manual = false)
+                                delay(720)
+                                showIntro = false
+                                hasShownIntro = true
+                            }
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AnimatedContent(
+                                targetState = showSubscriptionScreen,
+                                transitionSpec = {
+                                    if (targetState) {
+                                        (slideInHorizontally(
+                                            animationSpec = tween(340, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { it / 3 }
+                                        ) + fadeIn(tween(280))).togetherWith(
+                                            slideOutHorizontally(
+                                                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                                                targetOffsetX = { -it / 5 }
+                                            ) + fadeOut(tween(220))
                                         )
+                                    } else {
+                                        (slideInHorizontally(
+                                            animationSpec = tween(340, easing = FastOutSlowInEasing),
+                                            initialOffsetX = { -it / 4 }
+                                        ) + fadeIn(tween(280))).togetherWith(
+                                            slideOutHorizontally(
+                                                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                                                targetOffsetX = { it / 3 }
+                                            ) + fadeOut(tween(220))
+                                        )
+                                    }
+                                },
+                                label = "screenTransition"
+                            ) { isSubScreen ->
+                                if (isSubScreen) {
+                                    SubscriptionScreen(
+                                        onBack = { showSubscriptionScreen = false },
+                                        onSaved = { connectNow ->
+                                            homeRefreshTrigger++
+                                            trayRefreshTick++
+                                            pendingConnect = connectNow
+                                            showSubscriptionScreen = false
+                                        },
+                                        onChanged = {
+                                            homeRefreshTrigger++
+                                            trayRefreshTick++
+                                        }
                                     )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.scale(introScale)
-                            ) {
-                                SurfMascotFace(size = 96.dp, isConnected = true)
-                                Spacer(modifier = Modifier.height(18.dp))
-                                Text(
-                                    text = "Aurora Proxy",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.textPrimary
-                                )
+                                } else {
+                                    HomeScreen(
+                                        refreshTrigger = homeRefreshTrigger,
+                                        pendingConnect = pendingConnect,
+                                        openSettingsTrigger = openSettingsTrigger,
+                                        openDiagnosticsTrigger = openDiagnosticsTrigger,
+                                        visualConfig = visualConfig,
+                                        onVisualConfigChange = { updated ->
+                                            visualConfig = updated
+                                        },
+                                        onPendingConnectHandled = { pendingConnect = false },
+                                        onAddSubscriptionClick = { showSubscriptionScreen = true }
+                                    )
+                                }
                             }
-                        }
-                    }
 
-                    UpdateAvailableBanner(
-                        modifier = Modifier.align(Alignment.TopCenter)
-                    )
+                            AnimatedVisibility(
+                                visible = showIntro,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(380, easing = FastOutSlowInEasing))
+                            ) {
+                                val palette = LocalAuroraPalette.current
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    palette.backgroundTop,
+                                                    palette.backgroundMid,
+                                                    palette.backgroundBottom
+                                                )
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                        modifier = Modifier.scale(introScale)
+                                    ) {
+                                        SurfMascotFace(size = 96.dp, isConnected = true)
+                                        Spacer(modifier = Modifier.height(18.dp))
+                                        Text(
+                                            text = "Aurora Proxy",
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = palette.textPrimary
+                                        )
+                                    }
+                                }
+                            }
 
-                    UpdateAvailableDialog()
-
-                    AnimatedVisibility(
-                        visible = toastMsg != null,
-                        enter = fadeIn() + scaleIn(initialScale = 0.92f),
-                        exit = fadeOut(),
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 24.dp, start = 20.dp, end = 20.dp)
-                    ) {
-                        Surface(
-                            color = Color(0xEE182032),
-                            shape = RoundedCornerShape(14.dp),
-                            tonalElevation = 6.dp
-                        ) {
-                            Text(
-                                text = toastMsg.orEmpty(),
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                style = MaterialTheme.typography.bodyMedium
+                            UpdateAvailableBanner(
+                                modifier = Modifier.align(Alignment.TopCenter)
                             )
+
+                            UpdateAvailableDialog()
+
+                            AnimatedVisibility(
+                                visible = toastMsg != null,
+                                enter = fadeIn() + scaleIn(initialScale = 0.92f),
+                                exit = fadeOut(),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 24.dp, start = 20.dp, end = 20.dp)
+                            ) {
+                                Surface(
+                                    color = Color(0xEE182032),
+                                    shape = RoundedCornerShape(14.dp),
+                                    tonalElevation = 6.dp
+                                ) {
+                                    Text(
+                                        text = toastMsg.orEmpty(),
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    }
     }
 }

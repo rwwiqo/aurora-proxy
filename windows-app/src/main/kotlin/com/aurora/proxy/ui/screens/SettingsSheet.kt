@@ -108,7 +108,11 @@ import com.aurora.proxy.ui.theme.LocalAuroraPalette
 import com.aurora.proxy.ui.theme.LocalStrings
 import com.aurora.proxy.ui.theme.NetworkToggleFlags
 import com.aurora.proxy.update.AppUpdateManager
+import com.aurora.proxy.vpn.NetworkDiagnostics
+import com.aurora.proxy.vpn.NetworkDiagnosticsReport
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -310,6 +314,11 @@ fun SettingsSheet(
                         onDone = onDismiss
                     )
 
+                    4 -> DiagnosticsPage(
+                        onBack = { page = 0 },
+                        onDone = onDismiss
+                    )
+
                     else -> SettingsMainPage(
                         visualConfig = visualConfig,
                         recentLogs = recentLogs,
@@ -324,6 +333,7 @@ fun SettingsSheet(
                         onOpenSplit = { page = 1 },
                         onOpenAbout = { page = 2 },
                         onOpenPlayer = { page = 3 },
+                        onOpenDiagnostics = { page = 4 },
                         onDismiss = onDismiss
                     )
                 }
@@ -347,6 +357,7 @@ private fun SettingsMainPage(
     onOpenSplit: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalAuroraPalette.current
@@ -706,6 +717,37 @@ private fun SettingsMainPage(
                         onVisualConfigChange(visualConfig.copy(autoConnectOnLaunch = it))
                     }
                 )
+                SettingsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDiagnostics() }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = strings.diagTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = strings.diagSub,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Text(
+                        text = "›",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.accentGlow
+                    )
+                }
             }
         }
 
@@ -805,6 +847,53 @@ private fun SettingsMainPage(
                         fontWeight = FontWeight.Bold,
                         color = palette.accentGlow
                     )
+                }
+                SettingsDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = strings.hotkeysTitle,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    val shortcuts = listOf(
+                        "Ctrl+K" to strings.hotkeysConnect,
+                        "Ctrl+R" to strings.hotkeysReconnect,
+                        "Ctrl+D" to strings.hotkeysDiag,
+                        "Ctrl+," to strings.hotkeysSettings,
+                        "Ctrl+H" to strings.hotkeysHide
+                    )
+                    shortcuts.forEach { (keys, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = keys,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.accentGlow
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1766,5 +1855,343 @@ private fun EmptyCatalog(text: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textSecondary
         )
+    }
+}
+
+@Composable
+private fun DiagnosticsPage(
+    onBack: () -> Unit,
+    onDone: () -> Unit
+) {
+    val palette = LocalAuroraPalette.current
+    val strings = LocalStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var isRunning by remember { mutableStateOf(true) }
+    var report by remember { mutableStateOf<NetworkDiagnosticsReport?>(null) }
+
+    fun runCheck() {
+        isRunning = true
+        scope.launch {
+            val res = runCatching { NetworkDiagnostics.run(context, strings.isRu) }.getOrNull()
+            report = res
+            isRunning = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        runCheck()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        PageHeader(
+            title = strings.diagTitle,
+            onBack = onBack,
+            onDone = onDone
+        )
+
+        if (isRunning && report == null) {
+            LiquidGlassCard(shape = RoundedCornerShape(22.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = palette.accentGlow
+                    )
+                    Text(
+                        text = strings.diagRunning,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textPrimary
+                    )
+                }
+            }
+        }
+
+        val r = report
+        if (r != null) {
+            val modeText = if (r.connectionMode == ConnectionMode.TUN) {
+                strings.connectionModeTun
+            } else {
+                strings.connectionModeProxy
+            }
+            val okColor = Color(0xFF22E58A)
+            val warnColor = Color(0xFFF5B749)
+            val errColor = Color(0xFFFF6B7A)
+
+            LiquidGlassCard(shape = RoundedCornerShape(22.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(if (r.isConnected) okColor else palette.textSecondary)
+                            )
+                            Text(
+                                text = if (r.isConnected) {
+                                    r.serverName ?: strings.vpnConnected
+                                } else {
+                                    strings.statusOffline
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.accent.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = modeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.accentGlow
+                            )
+                        }
+                    }
+
+                    SettingsDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.diagActiveIp,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary
+                            )
+                            if (r.ipChanged != null) {
+                                val badgeColor = if (r.ipChanged) okColor else warnColor
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(badgeColor.copy(alpha = 0.16f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (r.ipChanged) strings.diagIpMasked else strings.diagIpSame,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = badgeColor
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = r.tunnelIp?.ip ?: strings.diagUnavailable,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary
+                        )
+                        val locParts = listOfNotNull(r.tunnelIp?.country, r.tunnelIp?.city, r.tunnelIp?.isp)
+                        if (locParts.isNotEmpty()) {
+                            Text(
+                                text = locParts.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+
+                    if (r.directIp != null) {
+                        SettingsDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.diagDirectIp,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary
+                            )
+                            Text(
+                                text = r.directIp.ip,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                        }
+                    }
+
+                    SettingsDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = strings.diagDnsTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (r.dnsCheckOk) okColor else errColor)
+                            )
+                            Text(
+                                text = r.dnsResolvedSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsLabel(strings.diagProbesTitle)
+            LiquidGlassCard(shape = RoundedCornerShape(22.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    r.probes.forEachIndexed { idx, probe ->
+                        if (idx > 0) SettingsDivider()
+                        val latencyColor = when {
+                            !probe.ok -> errColor
+                            (probe.latencyMs ?: 999) < 160 -> okColor
+                            (probe.latencyMs ?: 999) < 350 -> warnColor
+                            else -> errColor
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (probe.ok) latencyColor else errColor)
+                                )
+                                Text(
+                                    text = probe.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary
+                                )
+                            }
+                            Text(
+                                text = if (probe.ok && probe.latencyMs != null) {
+                                    strings.ms(probe.latencyMs)
+                                } else {
+                                    probe.detail
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = latencyColor
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsLabel(strings.diagEnvTitle)
+            LiquidGlassCard(shape = RoundedCornerShape(18.dp)) {
+                Text(
+                    text = "${r.platformSummary} · ${r.timestamp}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(enabled = !isRunning) { runCheck() }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isRunning) strings.diagRunning else strings.diagRun,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentGlow
+                        )
+                    }
+                }
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            DesktopPlatform.copyToClipboard(r.formatText(strings.isRu))
+                            DesktopPlatform.showToast(strings.diagCopied)
+                        }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = strings.diagCopyReport,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
     }
 }

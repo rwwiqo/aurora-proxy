@@ -88,19 +88,16 @@ pub fn parse_link(link: &str) -> Result<Profile, String> {
         Protocol::parse(scheme).ok_or_else(|| format!("неизвестный протокол: {scheme}"))?;
 
     if protocol == Protocol::Vmess && !rest.contains('@') {
-        if let Ok(profile) = parse_vmess_json_link(link, rest) {
-            return Ok(profile);
-        }
+        return parse_vmess_json_link(link, rest);
     }
 
     let (before_hash, name) = match rest.split_once('#') {
-        Some((b, n)) => (
-            b,
-            decode(n)
+        Some((b, n)) => {
+            let decoded_name = decode(n)
                 .map(|s| s.trim().to_string())
-                .ok()
-                .filter(|s| !s.is_empty()),
-        ),
+                .unwrap_or_else(|_| n.trim().to_string());
+            (b, Some(decoded_name).filter(|s| !s.is_empty()))
+        }
         None => (rest, None),
     };
 
@@ -129,8 +126,12 @@ pub fn parse_link(link: &str) -> Result<Profile, String> {
     let hostport = strip_authority_path(raw_hostport);
     let (host, parsed_port, mport) = split_host_and_port(hostport, protocol, query)?;
 
-    if host.is_empty() {
-        return Err("пустой хост".into());
+    let host = host.trim().to_string();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("некорректный или пустой хост".into());
+    }
+    if parsed_port == 0 {
+        return Err("порт не может быть 0".into());
     }
 
     let mut params = serde_json::Map::new();
@@ -176,8 +177,12 @@ fn build_ss_profile_from_parts(
 ) -> Result<Profile, String> {
     let hostport = strip_authority_path(raw_hostport);
     let (host, port, _) = split_host_and_port(hostport, Protocol::Shadowsocks, query)?;
-    if host.is_empty() {
-        return Err("пустой хост".into());
+    let host = host.trim().to_string();
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("некорректный или пустой хост".into());
+    }
+    if port == 0 {
+        return Err("порт не может быть 0".into());
     }
 
     let mut params = serde_json::Map::new();
@@ -202,49 +207,71 @@ fn build_ss_profile_from_parts(
 }
 
 fn populate_ss_userinfo(params: &mut serde_json::Map<String, serde_json::Value>, ui: &str) {
-    let trimmed = ui.trim_start_matches("ss://");
-    if let Some((method, password)) = trimmed.split_once(':') {
-        params.insert("method".into(), serde_json::json!(method));
-        params.insert("password".into(), serde_json::json!(password));
-        return;
+    let raw = ui.trim_start_matches("ss://");
+    let decoded_url = decode(raw).map(|c| c.into_owned()).unwrap_or_else(|_| raw.to_string());
+    let candidates = [raw, decoded_url.as_str()];
+
+    for candidate in candidates {
+        if let Some((method, password)) = candidate.split_once(':') {
+            if !method.is_empty() {
+                params.insert("method".into(), serde_json::json!(method));
+                params.insert("password".into(), serde_json::json!(password));
+                return;
+            }
+        }
     }
-    if let Some(decoded) = decode_base64_any(trimmed).and_then(|b| String::from_utf8(b).ok()) {
-        if let Some((method, password)) = decoded.split_once(':') {
-            params.insert("method".into(), serde_json::json!(method));
-            params.insert("password".into(), serde_json::json!(password));
+    for candidate in candidates {
+        if let Some(decoded) = decode_base64_any(candidate).and_then(|b| String::from_utf8(b).ok()) {
+            if let Some((method, password)) = decoded.split_once(':') {
+                if !method.is_empty() {
+                    params.insert("method".into(), serde_json::json!(method));
+                    params.insert("password".into(), serde_json::json!(password));
+                    return;
+                }
+            }
         }
     }
 }
 
 fn parse_vmess_json_link(source_link: &str, rest: &str) -> Result<Profile, String> {
     let (b64_part, hash_name) = match rest.split_once('#') {
-        Some((b, n)) => (
-            b,
-            decode(n)
+        Some((b, n)) => {
+            let decoded_name = decode(n)
                 .map(|s| s.trim().to_string())
-                .ok()
-                .filter(|s| !s.is_empty()),
-        ),
+                .unwrap_or_else(|_| n.trim().to_string());
+            (b, Some(decoded_name).filter(|s| !s.is_empty()))
+        }
         None => (rest, None),
     };
     let bytes = decode_base64_any(b64_part).ok_or("некорректный base64 vmess")?;
     let json_str = String::from_utf8(bytes).map_err(|_| "некорректный utf8 vmess")?;
     let v: serde_json::Value =
-        serde_json::from_str(&json_str).map_err(|_| "некорректный JSON vmess")?;
+        serde_json::from_str(json_str.trim().trim_start_matches('\u{FEFF}'))
+            .map_err(|_| "некорректный JSON vmess")?;
 
-    let host = v
+    let raw_host = v
         .get("add")
         .and_then(|x| x.as_str())
         .unwrap_or("")
+        .trim();
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host)
         .trim()
         .to_string();
-    if host.is_empty() {
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("пустой хост в vmess".into());
     }
 
     let port: u16 = match v.get("port") {
-        Some(serde_json::Value::Number(n)) => n.as_u64().and_then(|p| u16::try_from(p).ok()),
-        Some(serde_json::Value::String(s)) => s.trim().parse::<u16>().ok(),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0),
+        Some(serde_json::Value::String(s)) => {
+            s.trim().parse::<u16>().ok().filter(|&p| p > 0)
+        }
         _ => None,
     }
     .unwrap_or(443);
@@ -279,10 +306,14 @@ fn parse_vmess_json_link(source_link: &str, rest: &str) -> Result<Profile, Strin
     copy_str(&mut params, "fp", "fp");
     copy_str(&mut params, "alpn", "alpn");
     copy_str(&mut params, "type", "headerType");
-    if let Some(tls) = v.get("tls").and_then(|x| x.as_str()) {
-        if !tls.is_empty() {
+    match v.get("tls") {
+        Some(serde_json::Value::String(tls)) if !tls.is_empty() => {
             params.insert("security".to_string(), serde_json::Value::String(tls.to_string()));
         }
+        Some(serde_json::Value::Bool(true)) => {
+            params.insert("security".to_string(), serde_json::Value::String("tls".to_string()));
+        }
+        _ => {}
     }
 
     Ok(Profile {
@@ -336,31 +367,36 @@ fn split_host_and_port(
         q.split('&').find_map(|pair| {
             pair.strip_prefix("port=")
                 .and_then(|v| v.parse::<u16>().ok())
+                .filter(|&p| p > 0)
         })
     });
 
     if let Some(rest_after_open) = hostport.strip_prefix('[') {
-        if let Some((ipv6_host, after_close)) = rest_after_open.split_once(']') {
-            if after_close.is_empty() {
-                let port = query_port
-                    .or_else(|| default_port_for(protocol))
-                    .ok_or("нет :порт")?;
-                return Ok((ipv6_host.to_string(), port, None));
-            }
-            if let Some(port_part) = after_close.strip_prefix(':') {
-                let (p, mport) = parse_port_or_range(port_part)?;
-                return Ok((ipv6_host.to_string(), p, mport));
-            }
-            return Err("некорректный IPv6 хост:порт".into());
+        let Some((ipv6_host, after_close)) = rest_after_open.split_once(']') else {
+            return Err("незакрытая скобка IPv6 хоста".into());
+        };
+        if ipv6_host.trim().is_empty() {
+            return Err("пустой IPv6 хост".into());
         }
+        if after_close.is_empty() {
+            let port = query_port
+                .or_else(|| default_port_for(protocol))
+                .ok_or("нет :порт")?;
+            return Ok((ipv6_host.to_string(), port, None));
+        }
+        if let Some(port_part) = after_close.strip_prefix(':') {
+            let (p, mport) = parse_port_or_range(port_part)?;
+            return Ok((ipv6_host.to_string(), p, mport));
+        }
+        return Err("некорректный IPv6 хост:порт".into());
     }
 
     if let Some((h, p_raw)) = hostport.rsplit_once(':') {
         if !p_raw.is_empty() {
-            if let Ok((p, mport)) = parse_port_or_range(p_raw) {
-                return Ok((h.to_string(), p, mport));
-            }
+            let (p, mport) = parse_port_or_range(p_raw)?;
+            return Ok((h.to_string(), p, mport));
         }
+        return Err("пустой порт после :".into());
     }
 
     let port = query_port
@@ -371,19 +407,46 @@ fn split_host_and_port(
 
 fn parse_port_or_range(raw: &str) -> Result<(u16, Option<String>), String> {
     if let Ok(p) = raw.parse::<u16>() {
+        if p == 0 {
+            return Err("порт 0 недопустим".into());
+        }
         return Ok((p, None));
     }
-    let first_token = raw.split(',').next().unwrap_or(raw).trim();
-    let first_port_str = first_token.split('-').next().unwrap_or(first_token).trim();
-    if let Ok(p) = first_port_str.parse::<u16>() {
-        if raw
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ',' || c == '-')
-        {
-            return Ok((p, Some(raw.to_string())));
+    if !raw.contains(',') && !raw.contains('-') {
+        return Err("некорректный порт".into());
+    }
+    let mut first_port: Option<u16> = None;
+    for token in raw.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err("пустой сегмент в списке портов".into());
+        }
+        if let Some((start_s, end_s)) = token.split_once('-') {
+            if end_s.contains('-') {
+                return Err("некорректный диапазон портов".into());
+            }
+            let start = start_s
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "некорректный начальный порт")?;
+            let end = end_s
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "некорректный конечный порт")?;
+            if start == 0 || end < start {
+                return Err("некорректные границы диапазона портов".into());
+            }
+            first_port.get_or_insert(start);
+        } else {
+            let p = token.parse::<u16>().map_err(|_| "некорректный порт")?;
+            if p == 0 {
+                return Err("порт 0 недопустим".into());
+            }
+            first_port.get_or_insert(p);
         }
     }
-    Err("некорректный порт".into())
+    let p = first_port.ok_or("нет портов")?;
+    Ok((p, Some(raw.to_string())))
 }
 
 #[cfg(test)]
@@ -462,5 +525,143 @@ mod tests {
         let res = parse_subscription("vless://ok@1.1.1.1:443\nсломанная строка");
         assert_eq!(res.profiles.len(), 1);
         assert_eq!(res.errors.len(), 1);
+    }
+
+    #[test]
+    fn parses_all_supported_protocols_and_default_ports() {
+        let cases = [
+            ("vless://uuid@vless.example.com?security=reality&pbk=abc&sid=01#VLESS", Protocol::Vless, "vless.example.com", 443),
+            ("trojan://p%40ss:word@trojan.example.com?sni=trojan.example.com#Trojan", Protocol::Trojan, "trojan.example.com", 443),
+            ("hy2://auth@hy2.example.com?obfs=salamander#HY2", Protocol::Hysteria2, "hy2.example.com", 443),
+            ("hysteria://auth@hy1.example.com:36712#HY1", Protocol::Hysteria, "hy1.example.com", 36712),
+            ("tuic://uuid:pass@tuic.example.com?congestion_control=bbr#TUIC", Protocol::Tuic, "tuic.example.com", 443),
+            ("wg://privkey@wg.example.com?publickey=pub&mtu=1280#WG", Protocol::WireGuard, "wg.example.com", 51820),
+            ("wireguard://privkey@10.20.30.40:51821#WG2", Protocol::WireGuard, "10.20.30.40", 51821),
+            ("anytls://pass@any.example.com#AnyTLS", Protocol::AnyTls, "any.example.com", 443),
+            ("socks5://user:pass@socks.example.com#SOCKS5", Protocol::Socks5, "socks.example.com", 1080),
+            ("socks://127.0.0.1:9050#Tor", Protocol::Socks5, "127.0.0.1", 9050),
+        ];
+        for (link, expected_proto, expected_host, expected_port) in cases {
+            let p = parse_link(link).unwrap_or_else(|e| panic!("failed {link}: {e}"));
+            assert_eq!(p.protocol, expected_proto, "protocol mismatch for {link}");
+            assert_eq!(p.host, expected_host, "host mismatch for {link}");
+            assert_eq!(p.port, expected_port, "port mismatch for {link}");
+        }
+    }
+
+    #[test]
+    fn parses_ss_sip002_plain_ss2022_and_urlencoded_userinfo() {
+        // SIP002 standard base64 userinfo
+        let ui = B64.encode("chacha20-ietf-poly1305:my:secret:pass");
+        let p1 = parse_link(&format!("ss://{ui}@ss1.example.com:8388?plugin=v2ray-plugin#SS1")).unwrap();
+        assert_eq!(p1.params["method"], "chacha20-ietf-poly1305");
+        assert_eq!(p1.params["password"], "my:secret:pass");
+        assert_eq!(p1.params["plugin"], "v2ray-plugin");
+
+        // Shadowsocks-2022 plain method:psk1:psk2 with URL-encoded colons
+        let p2 = parse_link("ss://2022-blake3-aes-256-gcm%3Akey1%3Akey2@ss2.example.com:443#SS2022").unwrap();
+        assert_eq!(p2.params["method"], "2022-blake3-aes-256-gcm");
+        assert_eq!(p2.params["password"], "key1:key2");
+
+        // Base64 userinfo with URL-encoded padding %3D
+        let ui_padded = B64.encode("aes-128-gcm:pass1").replace('=', "%3D");
+        let p3 = parse_link(&format!("ss://{ui_padded}@ss3.example.com:8388#SS3")).unwrap();
+        assert_eq!(p3.params["method"], "aes-128-gcm");
+        assert_eq!(p3.params["password"], "pass1");
+
+        // Shadowsocks without port must fail (no default port)
+        assert!(parse_link("ss://aes-256-gcm:pass@ss4.example.com#NoPort").is_err());
+    }
+
+    #[test]
+    fn parses_vmess_edge_cases() {
+        // Numeric port, boolean tls, bracketed IPv6, BOM inside JSON, #hash overrides ps
+        let payload = B64_NO_PAD.encode(
+            "\u{FEFF}{\"v\":\"2\",\"ps\":\"FromPS\",\"add\":\"[2001:db8::5]\",\"port\":8443,\"id\":\"uuid-v\",\"aid\":0,\"net\":\"grpc\",\"tls\":true}",
+        );
+        let p = parse_link(&format!("vmess://{payload}#FromHash%20%F0%9F%9A%80")).unwrap();
+        assert_eq!(p.host, "2001:db8::5");
+        assert_eq!(p.port, 8443);
+        assert_eq!(p.name, "FromHash 🚀");
+        assert_eq!(p.params["security"], "tls");
+        assert_eq!(p.params["alterId"], "0");
+
+        // port: 0 falls back to 443
+        let p_zero = parse_link(&format!(
+            "vmess://{}",
+            B64.encode(r#"{"add":"v.example.com","port":0,"id":"u"}"#)
+        ))
+        .unwrap();
+        assert_eq!(p_zero.port, 443);
+
+        // Missing host fails
+        let bad_host = B64.encode(r#"{"add":"   ","port":443,"id":"u"}"#);
+        assert!(parse_link(&format!("vmess://{bad_host}")).is_err());
+
+        // Invalid JSON fails
+        let bad_json = B64.encode("{not-json");
+        assert!(parse_link(&format!("vmess://{bad_json}")).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_ports_hosts_and_ipv6() {
+        let invalid_links = [
+            "",
+            "   ",
+            "not-a-url",
+            "http://example.com:80",
+            "vless://u@:443",
+            "vless://u@1.2.3.4:0",
+            "vless://u@1.2.3.4:70000",
+            "vless://u@1.2.3.4:",
+            "vless://u@bad host.com:443",
+            "vless://u@[2001:db8::1:443",
+            "vless://u@[]:443",
+            "vless://u@[2001:db8::1]extra:443",
+            "hy2://p@1.2.3.4:0-100",
+            "hy2://p@1.2.3.4:500-400",
+            "hy2://p@1.2.3.4:443-99999",
+            "hy2://p@1.2.3.4:443,,8443",
+            "hy2://p@1.2.3.4:1-2-3",
+        ];
+        for link in invalid_links {
+            assert!(
+                parse_link(link).is_err(),
+                "expected error for invalid link: {link:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn handles_unicode_emoji_broken_percent_and_multiline_feeds() {
+        // Broken percent sequence in fragment falls back cleanly instead of dropping name
+        let p = parse_link("vless://u@1.1.1.1:443#Fast%FFNode").unwrap();
+        assert_eq!(p.name, "Fast%FFNode");
+
+        // Multiline wrapped base64 with CRLF and comments inside decoded payload
+        let raw = "\u{FEFF}# comment\r\n// another comment\r\n\r\nvless://u1@1.1.1.1:443#Node%201\r\ntrojan://p@2.2.2.2:8443#Node%202\r\n";
+        let b64 = B64.encode(raw);
+        let wrapped = b64
+            .as_bytes()
+            .chunks(16)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let res = parse_subscription(&wrapped);
+        assert_eq!(res.profiles.len(), 2);
+        assert!(res.errors.is_empty());
+        assert_eq!(res.profiles[0].name, "Node 1");
+        assert_eq!(res.profiles[1].name, "Node 2");
+    }
+
+    #[test]
+    fn parses_trojan_with_at_in_password_and_query_port() {
+        let p = parse_link("trojan://user@pass@example.com:8443?sni=s.example.com#Tr").unwrap();
+        assert_eq!(p.host, "example.com");
+        assert_eq!(p.port, 8443);
+
+        let p_qport = parse_link("vless://u@[2001:db8::9]?port=2053#IPv6QPort").unwrap();
+        assert_eq!(p_qport.host, "2001:db8::9");
+        assert_eq!(p_qport.port, 2053);
     }
 }

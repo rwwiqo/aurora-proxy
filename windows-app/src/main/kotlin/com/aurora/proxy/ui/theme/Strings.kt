@@ -340,6 +340,28 @@ class AuroraStrings(val isRu: Boolean = true) {
     )
     val playerOnBadge = s("Вкл", "On")
     val playerOffBadge = s("Выкл", "Off")
+
+    val diagTitle = s("Диагностика сети", "Network Diagnostics")
+    val diagSub = s("Внешний IP, страна, DNS и задержка до узлов", "External IP, country, DNS & endpoint latency")
+    val diagRun = s("Повторить проверку", "Run again")
+    val diagRunning = s("Проверяем соединение…", "Running diagnostics…")
+    val diagCopyReport = s("Копировать отчёт", "Copy report")
+    val diagCopied = s("Отчёт скопирован в буфер", "Report copied to clipboard")
+    val diagActiveIp = s("Внешний IP", "External IP")
+    val diagDirectIp = s("Прямой IP (без прокси)", "Direct IP (bypass)")
+    val diagIpMasked = s("IP скрыт", "IP masked")
+    val diagIpSame = s("Совпадает с прямым", "Matches direct IP")
+    val diagUnavailable = s("Недоступно", "Unavailable")
+    val diagDnsTitle = s("DNS-резолвер", "DNS resolver")
+    val diagProbesTitle = s("ПРОВЕРКА УЗЛОВ", "ENDPOINT PROBES")
+    val diagEnvTitle = s("ОКРУЖЕНИЕ", "ENVIRONMENT")
+
+    val hotkeysTitle = s("Горячие клавиши", "Keyboard shortcuts")
+    val hotkeysConnect = s("Подключить / отключить VPN", "Connect / disconnect VPN")
+    val hotkeysReconnect = s("Переподключить VPN", "Reconnect VPN")
+    val hotkeysDiag = s("Диагностика сети", "Network diagnostics")
+    val hotkeysSettings = s("Настройки", "Settings")
+    val hotkeysHide = s("Свернуть в трей", "Hide to tray")
 }
 
 val LocalStrings = staticCompositionLocalOf { AuroraStrings(true) }

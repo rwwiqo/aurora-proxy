@@ -163,6 +163,8 @@ private sealed interface PingUiState {
 fun HomeScreen(
     refreshTrigger: Int = 0,
     pendingConnect: Boolean = false,
+    openSettingsTrigger: Int = 0,
+    openDiagnosticsTrigger: Int = 0,
     visualConfig: AuroraVisualConfig = AuroraVisualConfig(),
     onVisualConfigChange: (AuroraVisualConfig) -> Unit = {},
     onPendingConnectHandled: () -> Unit = {},
@@ -189,6 +191,24 @@ fun HomeScreen(
     var showExpandedPlayer by remember { mutableStateOf(false) }
     var settingsInitialPage by remember { mutableStateOf(0) }
     val mediaState by AuroraMediaController.state.collectAsState()
+
+    LaunchedEffect(openSettingsTrigger) {
+        if (openSettingsTrigger > 0) {
+            if (showSettingsSheet && settingsInitialPage == 0) {
+                showSettingsSheet = false
+            } else {
+                settingsInitialPage = 0
+                showSettingsSheet = true
+            }
+        }
+    }
+
+    LaunchedEffect(openDiagnosticsTrigger) {
+        if (openDiagnosticsTrigger > 0) {
+            settingsInitialPage = 4
+            showSettingsSheet = true
+        }
+    }
 
     LaunchedEffect(visualConfig.playerEnabled, visualConfig.playerCompact, mediaState.hasSession, mediaState.needsPermission) {
         if (!visualConfig.playerEnabled || visualConfig.playerCompact || !mediaState.hasSession || mediaState.needsPermission) {
