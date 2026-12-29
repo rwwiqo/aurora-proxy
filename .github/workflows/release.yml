@@ -123,6 +123,8 @@ jobs:
 
       - name: Stage Windows MSI artifact
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $msi = Get-ChildItem -Path windows-app/build/compose/binaries/main/msi -Filter "*.msi" | Select-Object -First 1
@@ -130,7 +132,7 @@ jobs:
             throw "No .msi file produced under windows-app/build/compose/binaries/main/msi"
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $dest = "dist/Aurora-Proxy-${{ steps.version.outputs.version }}-windows-x64.msi"
+          $dest = "dist/Aurora-Proxy-$($env:VERSION)-windows-x64.msi"
           Copy-Item -Force $msi.FullName $dest
           Write-Host "Staged $dest ($((Get-Item $dest).Length) bytes)"
 
@@ -231,6 +233,8 @@ jobs:
 
       - name: Package universal Linux tarball
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           APP_ROOT="windows-app/build/compose/binaries/main/app"
@@ -255,7 +259,7 @@ jobs:
           cp windows-app/src/main/resources/aurora-proxy.png "${STAGE_DIR}/aurora-proxy/share/aurora-proxy.png"
 
           mkdir -p dist
-          OUT_FILE="dist/aurora-proxy-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz"
+          OUT_FILE="dist/aurora-proxy-${VERSION}-linux-x86_64.tar.gz"
           tar -C "${STAGE_DIR}" -czf "${OUT_FILE}" aurora-proxy
           ls -lh "${OUT_FILE}"
 
@@ -362,7 +366,7 @@ jobs:
         if: steps.libbox-cache.outputs.cache-hit != 'true' && vars.LIBBOX_AAR_URL == ''
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version: '1.26'
 
       - name: Prepare libbox.aar
         if: steps.libbox-cache.outputs.cache-hit != 'true'
@@ -455,15 +459,18 @@ jobs:
 
       - name: Stage Android APK artifact
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           set -euo pipefail
           APK_DIR="android-app/app/build/outputs/apk/release"
           mkdir -p dist
-          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -f "${APK_DIR}/app-release.apk" ]; then
-            OUT_APK="dist/aurora-proxy-${{ steps.version.outputs.version }}-android.apk"
+          if [ "${SIGNED}" = "true" ] && [ -f "${APK_DIR}/app-release.apk" ]; then
+            OUT_APK="dist/aurora-proxy-${VERSION}-android.apk"
             cp "${APK_DIR}/app-release.apk" "${OUT_APK}"
           elif [ -f "${APK_DIR}/app-release-unsigned.apk" ]; then
-            OUT_APK="dist/aurora-proxy-${{ steps.version.outputs.version }}-android-unsigned.apk"
+            OUT_APK="dist/aurora-proxy-${VERSION}-android-unsigned.apk"
             cp "${APK_DIR}/app-release-unsigned.apk" "${OUT_APK}"
           else
             FIRST_APK="$(find "${APK_DIR}" -maxdepth 1 -name '*.apk' | head -n1)"
@@ -472,7 +479,7 @@ jobs:
               ls -la "${APK_DIR}" || true
               exit 1
             fi
-            OUT_APK="dist/aurora-proxy-${{ steps.version.outputs.version }}-android.apk"
+            OUT_APK="dist/aurora-proxy-${VERSION}-android.apk"
             cp "${FIRST_APK}" "${OUT_APK}"
           fi
           ls -lh "${OUT_APK}"
