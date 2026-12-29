@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aurora.proxy.data.ConnectionMode
 import com.aurora.proxy.data.NetworkRouting
 import com.aurora.proxy.data.ProtectionConfig
 import com.aurora.proxy.data.SplitConfig
@@ -234,6 +235,7 @@ fun SettingsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var page by remember(initialPage) { mutableIntStateOf(initialPage) }
+    var connectionMode by remember { mutableStateOf(NetworkRouting.loadConnectionMode(context)) }
     var splitConfig by remember { mutableStateOf(NetworkRouting.loadSplit(context)) }
     var protectionConfig by remember { mutableStateOf(NetworkRouting.loadProtection(context)) }
 
@@ -243,6 +245,11 @@ fun SettingsSheet(
                 .defaultScreenDevice.displayMode.refreshRate
                 .takeIf { it > 1 } ?: 60
         }.getOrDefault(60)
+    }
+
+    fun updateConnectionMode(updated: ConnectionMode) {
+        connectionMode = updated
+        NetworkRouting.saveConnectionMode(context, updated)
     }
 
     fun updateSplit(updated: SplitConfig) {
@@ -307,9 +314,11 @@ fun SettingsSheet(
                         visualConfig = visualConfig,
                         recentLogs = recentLogs,
                         refreshRate = refreshRate,
+                        connectionMode = connectionMode,
                         splitConfig = splitConfig,
                         protectionConfig = protectionConfig,
                         onVisualConfigChange = onVisualConfigChange,
+                        onConnectionModeChange = ::updateConnectionMode,
                         onSplitChange = ::updateSplit,
                         onProtectionChange = ::updateProtection,
                         onOpenSplit = { page = 1 },
@@ -328,9 +337,11 @@ private fun SettingsMainPage(
     visualConfig: AuroraVisualConfig,
     recentLogs: List<String>,
     refreshRate: Int,
+    connectionMode: ConnectionMode,
     splitConfig: SplitConfig,
     protectionConfig: ProtectionConfig,
     onVisualConfigChange: (AuroraVisualConfig) -> Unit,
+    onConnectionModeChange: (ConnectionMode) -> Unit,
     onSplitChange: (SplitConfig) -> Unit,
     onProtectionChange: (ProtectionConfig) -> Unit,
     onOpenSplit: () -> Unit,
@@ -609,8 +620,63 @@ private fun SettingsMainPage(
         }
 
         SettingsLabel(strings.sectionNetwork)
+        val isVpnConnected by com.aurora.proxy.vpn.AuroraVpnService.isConnectedFlow.collectAsState()
         LiquidGlassCard(shape = RoundedCornerShape(24.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.connectionModeTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = if (connectionMode == ConnectionMode.TUN) "TUN" else "Proxy",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accentGlow
+                        )
+                    }
+                    AuroraSegmented(
+                        items = listOf(strings.connectionModeProxy, strings.connectionModeTun),
+                        selectedIndex = if (connectionMode == ConnectionMode.TUN) 1 else 0,
+                        onSelect = { idx ->
+                            onConnectionModeChange(
+                                if (idx == 1) ConnectionMode.TUN else ConnectionMode.SYSTEM_PROXY
+                            )
+                        }
+                    )
+                    Text(
+                        text = when (connectionMode) {
+                            ConnectionMode.TUN -> if (DesktopPlatform.isLinux) {
+                                strings.connectionModeTunHintLinux
+                            } else {
+                                strings.connectionModeTunHintWindows
+                            }
+                            ConnectionMode.SYSTEM_PROXY -> strings.connectionModeProxyHint
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    if (isVpnConnected) {
+                        Text(
+                            text = strings.connectionModeReconnectHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accentGlow
+                        )
+                    }
+                }
+                SettingsDivider()
                 NetworkEntryRow(
                     title = strings.splitTunnelTitle,
                     subtitle = when (splitConfig.mode) {

@@ -1,5 +1,6 @@
 package com.aurora.proxy.vpn
 
+import com.aurora.proxy.data.ConnectionMode
 import com.aurora.proxy.platform.DesktopPlatform
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +61,18 @@ object AuroraVpnService {
     @Volatile
     private var activePort: Int = VpnManager.LOCAL_PROXY_PORT
 
+    @Volatile
+    private var activeConnectionMode: ConnectionMode = ConnectionMode.default
+
+    @Volatile
+    private var systemProxyApplied: Boolean = false
+
+    private val configFile: File
+        get() = File(DesktopPlatform.dataDir, "sing-box-config.json")
+
+    private val proxyFlagFile: File
+        get() = File(DesktopPlatform.dataDir, "proxy-active.flag")
+
     private val lock = Any()
     private val sessionGeneration = AtomicLong(0L)
     private val stopExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -72,12 +85,22 @@ object AuroraVpnService {
     private val ansiRegex = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
 
     init {
-        Runtime.getRuntime().addShutdownHook(Thread {
+        Runtime.getRuntime().addShutdownHook(Thread({
             runCatching {
-                disableSystemProxy(notify = true)
-                singBoxProcess?.destroyForcibly()
+                stopBlocking(syncProxyNotify = true)
             }
-        })
+        }, "aurora-vpn-shutdown"))
+    }
+
+    fun cleanupStaleStateOnStartup() {
+        synchronized(lock) {
+            if (proxyFlagFile.exists()) {
+                appendLog("Detected unclean previous exit; resetting system proxy")
+                disableSystemProxy(notify = true, sync = false)
+                runCatching { proxyFlagFile.delete() }
+            }
+            killOrphanedSingBoxIfNeeded(VpnManager.LOCAL_PROXY_PORT, forceScan = true)
+        }
     }
 
     fun clearError() {
@@ -116,37 +139,50 @@ object AuroraVpnService {
         serverPort: Int,
         serverProtocol: String,
         localPort: Int = VpnManager.LOCAL_PROXY_PORT,
+        connectionMode: ConnectionMode = ConnectionMode.default,
+        isRu: Boolean = true,
     ): Result<Unit> {
         sessionGeneration.incrementAndGet()
         synchronized(lock) {
             val hadPrevious = isConnected || singBoxProcess != null
             stopInternal(notifyProxy = false)
-            killOrphanedSingBoxIfNeeded(localPort)
+            killOrphanedSingBoxIfNeeded(localPort, forceScan = true)
             clearError()
             activePort = localPort
+            activeConnectionMode = connectionMode
             _activeServerNameFlow.value = serverName.takeIf { it.isNotBlank() } ?: serverHost
 
             fun failEarly(msg: String): Result<Unit> {
                 _lastErrorFlow.value = msg
-                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged()
+                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged(sync = false)
                 return Result.failure(IllegalStateException(msg))
+            }
+
+            if (connectionMode == ConnectionMode.TUN && (systemProxyApplied || proxyFlagFile.exists())) {
+                disableSystemProxy(notify = true, sync = false)
+                runCatching { proxyFlagFile.delete() }
+                systemProxyApplied = false
             }
 
             val singBoxExe = resolveSingBoxExecutable()
                 ?: run {
                     val binName = if (DesktopPlatform.isWindows) "sing-box.exe" else "sing-box"
-                    val msg = "Не найден $binName. Положите его в ${DesktopPlatform.binDir.absolutePath} или установите в PATH"
+                    val msg = if (isRu) {
+                        "Не найден $binName. Положите его в ${DesktopPlatform.binDir.absolutePath} или установите в PATH"
+                    } else {
+                        "$binName not found. Place it in ${DesktopPlatform.binDir.absolutePath} or install it in PATH"
+                    }
                     appendLog("ERROR: $msg")
                     return failEarly(msg)
                 }
 
-            val configFile = File(DesktopPlatform.dataDir, "sing-box-config.json")
-            configFile.writeText(configJson, Charsets.UTF_8)
+            val cfgFile = configFile
+            cfgFile.writeText(configJson, Charsets.UTF_8)
 
-            appendLog("Starting sing-box ($serverProtocol: $serverName @ $serverHost:$serverPort)")
+            appendLog("Starting sing-box [${connectionMode.value}] ($serverProtocol: $serverName @ $serverHost:$serverPort)")
 
             val checkExit = runCatching {
-                val checkProc = ProcessBuilder(singBoxExe.absolutePath, "check", "-c", configFile.absolutePath)
+                val checkProc = ProcessBuilder(singBoxExe.absolutePath, "check", "-c", cfgFile.absolutePath)
                     .redirectErrorStream(true)
                     .start()
                 val checkOut = checkProc.inputStream.bufferedReader().readText()
@@ -168,18 +204,34 @@ object AuroraVpnService {
             if (checkExit.isFailure) {
                 val ex = checkExit.exceptionOrNull()!!
                 _lastErrorFlow.value = ex.message
-                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged()
+                if (hadPrevious && DesktopPlatform.isWindows) notifyWindowsProxyChanged(sync = false)
                 return Result.failure(ex)
             }
 
-            return try {
-                val pb = ProcessBuilder(singBoxExe.absolutePath, "run", "-c", configFile.absolutePath)
-                    .directory(DesktopPlatform.binDir)
-                    .redirectErrorStream(true)
-                pb.environment().apply {
-                    put("GOGC", "50")
-                    put("GOMEMLIMIT", "128MiB")
+            if (connectionMode == ConnectionMode.TUN && DesktopPlatform.isWindows && !isWindowsAdmin()) {
+                val msg = if (isRu) {
+                    "Режим туннеля (TUN) на Windows требует запуска Aurora Proxy от имени администратора. Запустите от администратора или выберите «Системный прокси» в настройках."
+                } else {
+                    "System Tunnel (TUN) mode on Windows requires running Aurora Proxy as Administrator. Run as Administrator or switch to System Proxy in Settings."
                 }
+                appendLog("ERROR: $msg")
+                return failEarly(msg)
+            }
+
+            return try {
+                var launchedViaPkexec = false
+                val pb = if (connectionMode == ConnectionMode.TUN && DesktopPlatform.isLinux) {
+                    prepareLinuxTunProcessBuilder(singBoxExe, cfgFile, isRu).getOrElse { err ->
+                        val msg = err.message ?: "Failed to prepare Linux TUN"
+                        appendLog("ERROR: $msg")
+                        return failEarly(msg)
+                    }.also { (builder, viaPkexec) ->
+                        launchedViaPkexec = viaPkexec
+                    }.first
+                } else {
+                    buildDirectSingBoxProcessBuilder(singBoxExe, cfgFile)
+                }
+
                 val proc = pb.start()
                 singBoxProcess = proc
 
@@ -199,7 +251,11 @@ object AuroraVpnService {
                             if (isConnected && code != null && code != 0) {
                                 _lastErrorFlow.value = "sing-box exited with code $code"
                             }
-                            disableSystemProxy(notify = true)
+                            if (systemProxyApplied || activeConnectionMode == ConnectionMode.SYSTEM_PROXY || proxyFlagFile.exists()) {
+                                disableSystemProxy(notify = true, sync = false)
+                                runCatching { proxyFlagFile.delete() }
+                                systemProxyApplied = false
+                            }
                             isConnected = false
                             _isConnectedFlow.value = false
                             singBoxProcess = null
@@ -210,10 +266,19 @@ object AuroraVpnService {
                     start()
                 }
 
-                val ready = waitForProxyReady(proc, localPort, timeoutMs = 3500L)
+                val readyTimeoutMs = if (launchedViaPkexec) 45_000L else 5_000L
+                val ready = waitForProxyReady(proc, localPort, timeoutMs = readyTimeoutMs)
                 if (!proc.isAlive) {
                     val exit = proc.exitValue()
-                    val msg = _recentLogsFlow.value.lastOrNull() ?: "sing-box failed to start (code $exit)"
+                    val msg = if (launchedViaPkexec && (exit == 126 || exit == 127)) {
+                        if (isRu) {
+                            "Запрос прав администратора (pkexec) отменён. Выберите «Системный прокси» в настройках, чтобы работать без root."
+                        } else {
+                            "Administrator prompt (pkexec) was cancelled. Switch to System Proxy in Settings to connect without root."
+                        }
+                    } else {
+                        _recentLogsFlow.value.lastOrNull() ?: "sing-box failed to start (code $exit)"
+                    }
                     stopInternal()
                     _lastErrorFlow.value = msg
                     return Result.failure(IllegalStateException(msg))
@@ -226,12 +291,20 @@ object AuroraVpnService {
                     return Result.failure(IllegalStateException(msg))
                 }
 
-                if (DesktopPlatform.isLinux) {
-                    enableLinuxSystemProxy(localPort)
+                if (connectionMode == ConnectionMode.SYSTEM_PROXY) {
+                    if (DesktopPlatform.isLinux) {
+                        enableLinuxSystemProxy(localPort)
+                    }
+                    systemProxyApplied = true
+                    runCatching { proxyFlagFile.writeText(localPort.toString(), Charsets.UTF_8) }
                 }
                 isConnected = true
                 _isConnectedFlow.value = true
-                appendLog("Connected via System Proxy (127.0.0.1:$localPort)")
+                if (connectionMode == ConnectionMode.TUN) {
+                    appendLog("Connected via System Tunnel (TUN)")
+                } else {
+                    appendLog("Connected via System Proxy (127.0.0.1:$localPort)")
+                }
                 Result.success(Unit)
             } catch (e: Exception) {
                 stopInternal()
@@ -249,21 +322,21 @@ object AuroraVpnService {
         stopExecutor.execute {
             synchronized(lock) {
                 if (sessionGeneration.get() != targetGen) return@synchronized
-                stopInternal(notifyProxy = true)
+                stopInternal(notifyProxy = true, syncProxyNotify = false)
             }
         }
     }
 
-    fun stopBlocking() {
+    fun stopBlocking(syncProxyNotify: Boolean = false) {
         sessionGeneration.incrementAndGet()
         isConnected = false
         _isConnectedFlow.value = false
         synchronized(lock) {
-            stopInternal(notifyProxy = true)
+            stopInternal(notifyProxy = true, syncProxyNotify = syncProxyNotify)
         }
     }
 
-    private fun stopInternal(notifyProxy: Boolean = true) {
+    private fun stopInternal(notifyProxy: Boolean = true, syncProxyNotify: Boolean = false) {
         val proc = singBoxProcess
         singBoxProcess = null
         val hadProcess = proc != null
@@ -271,18 +344,208 @@ object AuroraVpnService {
         isConnected = false
         _isConnectedFlow.value = false
         if (proc != null) {
+            // Closing stdin first wakes the pkexec watchdog wrapper so root-owned sing-box exits cleanly.
+            runCatching { proc.outputStream.close() }
             runCatching {
                 proc.destroy()
-                if (!proc.waitFor(400, TimeUnit.MILLISECONDS)) {
+                if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    runCatching {
+                        proc.toHandle().descendants().forEach { child ->
+                            runCatching { child.destroyForcibly() }
+                        }
+                    }
                     proc.destroyForcibly()
-                    proc.waitFor(300, TimeUnit.MILLISECONDS)
+                    proc.waitFor(500, TimeUnit.MILLISECONDS)
                 }
             }
             appendLog("Disconnected")
         }
-        if (hadProcess || wasConnected) {
-            disableSystemProxy(notify = notifyProxy)
+        val shouldResetProxy = systemProxyApplied ||
+            proxyFlagFile.exists() ||
+            ((hadProcess || wasConnected) && activeConnectionMode == ConnectionMode.SYSTEM_PROXY)
+        if (shouldResetProxy) {
+            disableSystemProxy(notify = notifyProxy, sync = syncProxyNotify)
+            runCatching { proxyFlagFile.delete() }
+            systemProxyApplied = false
         }
+    }
+
+    private fun buildDirectSingBoxProcessBuilder(singBoxExe: File, cfgFile: File): ProcessBuilder {
+        val pb = ProcessBuilder(singBoxExe.absolutePath, "run", "-c", cfgFile.absolutePath)
+            .directory(DesktopPlatform.binDir)
+            .redirectErrorStream(true)
+        pb.environment().apply {
+            put("GOGC", "50")
+            put("GOMEMLIMIT", "128MiB")
+        }
+        return pb
+    }
+
+    private fun prepareLinuxTunProcessBuilder(
+        singBoxExe: File,
+        cfgFile: File,
+        isRu: Boolean
+    ): Result<Pair<ProcessBuilder, Boolean>> {
+        if (isLinuxRoot() || hasLinuxTunCapabilities(singBoxExe)) {
+            appendLog("Linux TUN: running sing-box directly (root or capabilities present)")
+            return Result.success(buildDirectSingBoxProcessBuilder(singBoxExe, cfgFile) to false)
+        }
+
+        if (!isCommandAvailable("pkexec")) {
+            val msg = if (isRu) {
+                "Для режима TUN на Linux требуется pkexec (polkit) или права cap_net_admin для sing-box. Установите polkit или выберите «Системный прокси»."
+            } else {
+                "Linux TUN mode requires pkexec (polkit) or cap_net_admin capability on sing-box. Install polkit or switch to System Proxy."
+            }
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        // Prefer granting Linux capabilities once to our bundled sing-box binary so sing-box runs
+        // as the current user (no root zombies, clean SIGTERM teardown, no password prompt on reconnect).
+        val setcapPath = findLinuxTool("setcap")
+        if (isBundledSingBox(singBoxExe) && setcapPath != null) {
+            appendLog("Linux TUN: requesting one-time capability grant via pkexec setcap")
+            val capResult = runCatching {
+                val capProc = ProcessBuilder(
+                    "pkexec",
+                    setcapPath,
+                    "cap_net_admin,cap_net_raw,cap_net_bind_service+ep",
+                    singBoxExe.absolutePath
+                ).redirectErrorStream(true).start()
+                val out = capProc.inputStream.bufferedReader().readText().trim()
+                val finished = capProc.waitFor(60, TimeUnit.SECONDS)
+                if (!finished) {
+                    capProc.destroyForcibly()
+                    -1 to "pkexec setcap timed out"
+                } else {
+                    capProc.exitValue() to out
+                }
+            }.getOrElse { -1 to (it.message ?: "setcap error") }
+
+            val (code, out) = capResult
+            if (code == 126 || code == 127) {
+                val msg = if (isRu) {
+                    "Запрос прав администратора (pkexec) отменён. Выберите «Системный прокси» в настройках, чтобы работать без root."
+                } else {
+                    "Administrator prompt (pkexec) was cancelled. Switch to System Proxy in Settings to connect without root."
+                }
+                return Result.failure(IllegalStateException(msg))
+            }
+            if (code == 0 && hasLinuxTunCapabilities(singBoxExe)) {
+                appendLog("Linux TUN: capabilities granted to bundled sing-box")
+                return Result.success(buildDirectSingBoxProcessBuilder(singBoxExe, cfgFile) to false)
+            }
+            if (out.isNotBlank()) {
+                appendLog("Linux TUN: setcap fallback ($code): ${out.lines().lastOrNull().orEmpty()}")
+            }
+        }
+
+        // Fallback: launch sing-box via pkexec wrapped in a POSIX sh stdin-EOF watchdog so
+        // disconnecting or crashing Aurora Proxy always terminates the root sing-box process cleanly.
+        appendLog("Linux TUN: launching sing-box via pkexec watchdog")
+        val watchdogScript = """
+            env GOGC=50 GOMEMLIMIT=128MiB "${'$'}1" run -c "${'$'}2" &
+            pid=${'$'}!
+            (
+              while IFS= read -r _line; do :; done
+              kill -TERM "${'$'}pid" 2>/dev/null
+              i=0
+              while kill -0 "${'$'}pid" 2>/dev/null && [ "${'$'}i" -lt 15 ]; do
+                sleep 0.1
+                i=${'$'}((i + 1))
+              done
+              kill -KILL "${'$'}pid" 2>/dev/null
+            ) &
+            watcher=${'$'}!
+            trap 'kill -TERM "${'$'}pid" 2>/dev/null' TERM INT HUP
+            wait "${'$'}pid"
+            rc=${'$'}?
+            kill "${'$'}watcher" 2>/dev/null
+            exit "${'$'}rc"
+        """.trimIndent()
+
+        val pb = ProcessBuilder(
+            "pkexec",
+            "sh",
+            "-c",
+            watchdogScript,
+            "_",
+            singBoxExe.absolutePath,
+            cfgFile.absolutePath
+        ).directory(DesktopPlatform.binDir)
+            .redirectErrorStream(true)
+        return Result.success(pb to true)
+    }
+
+    private fun isBundledSingBox(exe: File): Boolean {
+        return runCatching {
+            exe.canonicalFile.parentFile == DesktopPlatform.binDir.canonicalFile
+        }.getOrDefault(false)
+    }
+
+    private fun isLinuxRoot(): Boolean {
+        if (!DesktopPlatform.isLinux) return false
+        return runCatching {
+            val proc = ProcessBuilder("id", "-u").redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText().trim()
+            proc.waitFor(2, TimeUnit.SECONDS)
+            out == "0"
+        }.getOrDefault(false)
+    }
+
+    private fun hasLinuxTunCapabilities(exe: File): Boolean {
+        if (!DesktopPlatform.isLinux) return false
+        val getcap = findLinuxTool("getcap") ?: return false
+        return runCatching {
+            val proc = ProcessBuilder(getcap, exe.absolutePath).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.waitFor(2, TimeUnit.SECONDS)
+            out.contains("cap_net_admin") && out.contains("ep")
+        }.getOrDefault(false)
+    }
+
+    private fun findLinuxTool(name: String): String? {
+        val candidates = listOf(
+            "/usr/sbin/$name",
+            "/sbin/$name",
+            "/usr/bin/$name",
+            "/bin/$name"
+        )
+        candidates.firstOrNull { File(it).canExecute() }?.let { return it }
+        val pathEnv = System.getenv("PATH").orEmpty()
+        for (dir in pathEnv.split(File.pathSeparatorChar)) {
+            if (dir.isBlank()) continue
+            val f = File(dir, name)
+            if (f.isFile && f.canExecute()) return f.absolutePath
+        }
+        return null
+    }
+
+    private fun isCommandAvailable(name: String): Boolean {
+        if (DesktopPlatform.isLinux) {
+            return findLinuxTool(name) != null
+        }
+        val pathEnv = System.getenv("PATH").orEmpty()
+        return pathEnv.split(File.pathSeparatorChar).any { dir ->
+            dir.isNotBlank() && File(dir, name).exists()
+        }
+    }
+
+    private fun isWindowsAdmin(): Boolean {
+        if (!DesktopPlatform.isWindows) return false
+        return runCatching {
+            val proc = ProcessBuilder("net", "session")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            val finished = proc.waitFor(2, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
+        }.getOrDefault(false)
     }
 
     private fun waitForProxyReady(proc: Process, port: Int, timeoutMs: Long): Boolean {
@@ -304,19 +567,28 @@ object AuroraVpnService {
         }.getOrDefault(false)
     }
 
-    private fun killOrphanedSingBoxIfNeeded(port: Int) {
-        if (!isPortListening(port)) return
+    private fun killOrphanedSingBoxIfNeeded(port: Int, forceScan: Boolean = false) {
+        val portBusy = isPortListening(port)
+        if (!forceScan && !portBusy) return
         val binName = if (DesktopPlatform.isWindows) "sing-box.exe" else "sing-box"
         val expectedExe = File(DesktopPlatform.binDir, binName).absolutePath
+        val expectedCfg = configFile.absolutePath
         runCatching {
             ProcessHandle.allProcesses().forEach { handle ->
-                val cmd = handle.info().command().orElse("")
-                if (cmd.equals(expectedExe, ignoreCase = DesktopPlatform.isWindows) ||
-                    (!DesktopPlatform.isWindows && File(cmd).name == "sing-box")
-                ) {
+                val info = handle.info()
+                val cmd = info.command().orElse("")
+                val cmdLine = info.commandLine().orElse("")
+                val isOurBinary = cmd.equals(expectedExe, ignoreCase = DesktopPlatform.isWindows)
+                val isOurConfig = cmdLine.contains(expectedCfg, ignoreCase = DesktopPlatform.isWindows)
+                val isFallbackPortHolder = portBusy && !DesktopPlatform.isWindows && File(cmd).name == "sing-box"
+                if (isOurBinary || isOurConfig || isFallbackPortHolder) {
                     appendLog("Stopping stale sing-box process (pid=${handle.pid()})")
-                    handle.destroyForcibly()
-                    runCatching { handle.onExit().get(1, TimeUnit.SECONDS) }
+                    handle.destroy()
+                    val exited = runCatching { handle.onExit().get(800, TimeUnit.MILLISECONDS); true }.getOrDefault(false)
+                    if (!exited && handle.isAlive) {
+                        handle.destroyForcibly()
+                        runCatching { handle.onExit().get(500, TimeUnit.MILLISECONDS) }
+                    }
                 }
             }
         }
@@ -390,78 +662,102 @@ object AuroraVpnService {
 
         val pathEnv = System.getenv("PATH").orEmpty()
         for (dir in pathEnv.split(File.pathSeparatorChar)) {
+            if (dir.isBlank()) continue
             val candidate = File(dir, binName)
             if (candidate.exists() && candidate.canExecute()) return candidate
         }
         return null
     }
 
-    private fun disableSystemProxy(notify: Boolean = true) {
+    private fun disableSystemProxy(notify: Boolean = true, sync: Boolean = false) {
         if (DesktopPlatform.isWindows) {
-            disableWindowsSystemProxy(notify)
+            disableWindowsSystemProxy(notify = notify, sync = sync)
         } else if (DesktopPlatform.isLinux) {
             disableLinuxSystemProxy()
         }
     }
 
+    private fun runQuiet(vararg cmd: String, timeoutSec: Long = 2L) {
+        runCatching {
+            val p = ProcessBuilder(*cmd)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+            }
+        }
+    }
+
     private fun enableLinuxSystemProxy(port: Int) {
         val portStr = port.toString()
-        runCatching {
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy", "mode", "manual")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.http", "host", "127.0.0.1")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.http", "port", portStr)
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.https", "host", "127.0.0.1")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.https", "port", portStr)
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.socks", "host", "127.0.0.1")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy.socks", "port", portStr)
-                .start().waitFor(2, TimeUnit.SECONDS)
+        val ignoreHostsGsettings = "['localhost', '127.0.0.0/8', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']"
+        val ignoreHostsKde = "localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+        if (isCommandAvailable("gsettings")) {
+            runQuiet("gsettings", "set", "org.gnome.system.proxy", "mode", "manual")
+            runQuiet("gsettings", "set", "org.gnome.system.proxy", "ignore-hosts", ignoreHostsGsettings)
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.http", "host", "127.0.0.1")
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.http", "port", portStr)
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.https", "host", "127.0.0.1")
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.https", "port", portStr)
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.socks", "host", "127.0.0.1")
+            runQuiet("gsettings", "set", "org.gnome.system.proxy.socks", "port", portStr)
         }
-        runCatching {
-            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", "http://127.0.0.1:$portStr")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", "http://127.0.0.1:$portStr")
-                .start().waitFor(2, TimeUnit.SECONDS)
-            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", "socks://127.0.0.1:$portStr")
-                .start().waitFor(2, TimeUnit.SECONDS)
+
+        val kdeWriters = listOf("kwriteconfig6", "kwriteconfig5").filter { isCommandAvailable(it) }
+        for (writer in kdeWriters) {
+            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "1")
+            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpProxy", "http://127.0.0.1:$portStr")
+            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "httpsProxy", "http://127.0.0.1:$portStr")
+            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "socksProxy", "socks://127.0.0.1:$portStr")
+            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "NoProxyFor", ignoreHostsKde)
+        }
+        if (kdeWriters.isNotEmpty() && isCommandAvailable("dbus-send")) {
+            runQuiet(
+                "dbus-send",
+                "--type=signal",
+                "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:"
+            )
         }
     }
 
     private fun disableLinuxSystemProxy() {
-        runCatching {
-            ProcessBuilder("gsettings", "set", "org.gnome.system.proxy", "mode", "none")
-                .start().waitFor(2, TimeUnit.SECONDS)
+        if (isCommandAvailable("gsettings")) {
+            runQuiet("gsettings", "set", "org.gnome.system.proxy", "mode", "none")
         }
-        runCatching {
-            ProcessBuilder("kwriteconfig6", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
-                .start().waitFor(2, TimeUnit.SECONDS)
+        val kdeWriters = listOf("kwriteconfig6", "kwriteconfig5").filter { isCommandAvailable(it) }
+        for (writer in kdeWriters) {
+            runQuiet(writer, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
         }
-        runCatching {
-            ProcessBuilder("kwriteconfig5", "--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType", "0")
-                .start().waitFor(2, TimeUnit.SECONDS)
+        if (kdeWriters.isNotEmpty() && isCommandAvailable("dbus-send")) {
+            runQuiet(
+                "dbus-send",
+                "--type=signal",
+                "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:"
+            )
         }
     }
 
-    private fun disableWindowsSystemProxy(notify: Boolean = true) {
+    private fun disableWindowsSystemProxy(notify: Boolean = true, sync: Boolean = false) {
         runCatching {
             val key = """HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"""
             ProcessBuilder("reg", "add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start().waitFor(2, TimeUnit.SECONDS)
         }
         if (notify) {
-            notifyWindowsProxyChanged()
+            notifyWindowsProxyChanged(sync = sync)
         }
     }
 
-    private fun notifyWindowsProxyChanged() {
-        proxyNotifyExecutor.execute {
+    private fun notifyWindowsProxyChanged(sync: Boolean = false) {
+        val task = Runnable {
             runCatching {
                 val script = """
                     Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinInet { [DllImport("wininet.dll", SetLastError=true)] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength); }';
@@ -476,8 +772,15 @@ object AuroraVpnService {
                     "Hidden",
                     "-Command",
                     script
-                ).start().waitFor(3, TimeUnit.SECONDS)
+                ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start().waitFor(3, TimeUnit.SECONDS)
             }
+        }
+        if (sync) {
+            task.run()
+        } else {
+            proxyNotifyExecutor.execute(task)
         }
     }
 }

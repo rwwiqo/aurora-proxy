@@ -157,6 +157,9 @@ fun main(args: Array<String>) {
 
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
         runCatching {
+            AuroraVpnService.stopBlocking()
+        }
+        runCatching {
             val logFile = java.io.File(DesktopPlatform.dataDir, "crash.log")
             logFile.writeText(throwable.stackTraceToString(), Charsets.UTF_8)
         }
@@ -177,6 +180,7 @@ fun main(args: Array<String>) {
 
     val storagePath = DesktopPlatform.dataDir.absolutePath + "/aurora"
     AuroraCore.init(storagePath)
+    AuroraVpnService.cleanupStaleStateOnStartup()
     SubscriptionRepository.deduplicateExistingProfiles()
     SubscriptionRepository.restoreSelectedServer(context)
     AppUpdateManager.init(context)

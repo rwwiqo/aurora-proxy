@@ -269,10 +269,18 @@ object DesktopPlatform {
 
     private fun loadInstalledLinuxApps(): List<WindowsAppEntry> {
         val byBin = LinkedHashMap<String, WindowsAppEntry>()
+        val home = System.getProperty("user.home").orEmpty()
         val dirs = listOf(
             File("/usr/share/applications"),
             File("/usr/local/share/applications"),
-            File(System.getProperty("user.home"), ".local/share/applications")
+            File("/var/lib/flatpak/exports/share/applications"),
+            File("/var/lib/snapd/desktop/applications"),
+            File(home, ".local/share/applications"),
+            File(home, ".local/share/flatpak/exports/share/applications")
+        )
+        val ignoredBins = setOf(
+            "aurora-proxy", "sing-box", "sh", "bash", "zsh", "fish", "dash",
+            "env", "xdg-open", "gtk-launch", "pkexec", "sudo"
         )
         for (dir in dirs) {
             if (!dir.isDirectory) continue
@@ -298,18 +306,16 @@ object DesktopPlatform {
                         }
                     }
                     if (noDisplay || execLine.isBlank()) return@runCatching
-                    val tokens = execLine.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    val cmd = tokens.firstOrNull { !it.contains('=') && it != "env" && it != "flatpak" }
-                        ?.trim('"', '\'')
-                        ?: return@runCatching
-                    val binName = File(cmd).name
-                    if (binName.isBlank() || binName.equals("aurora-proxy", ignoreCase = true)) return@runCatching
+                    val tokens = parseDesktopExecTokens(execLine)
+                    val resolvedCmd = resolveLinuxExecCommand(tokens) ?: return@runCatching
+                    val binName = File(resolvedCmd).name
+                    if (binName.isBlank() || binName.lowercase(Locale.ROOT) in ignoredBins) return@runCatching
                     val key = binName.lowercase(Locale.ROOT)
                     if (!byBin.containsKey(key)) {
                         byBin[key] = WindowsAppEntry(
                             exeName = binName,
                             label = name.ifBlank { binName },
-                            exePath = cmd,
+                            exePath = resolvedCmd,
                             iconName = iconName
                         )
                     }
@@ -321,6 +327,79 @@ object DesktopPlatform {
             cachedWindowsApps = sorted
         }
         return sorted
+    }
+
+    private fun parseDesktopExecTokens(execLine: String): List<String> {
+        val result = mutableListOf<String>()
+        val cur = StringBuilder()
+        var quote: Char? = null
+        var escape = false
+        for (ch in execLine) {
+            if (escape) {
+                cur.append(ch)
+                escape = false
+                continue
+            }
+            if (ch == '\\' && quote != '\'') {
+                escape = true
+                continue
+            }
+            if (quote != null) {
+                if (ch == quote) {
+                    quote = null
+                } else {
+                    cur.append(ch)
+                }
+            } else {
+                when {
+                    ch == '"' || ch == '\'' -> quote = ch
+                    ch.isWhitespace() -> {
+                        if (cur.isNotEmpty()) {
+                            result.add(cur.toString())
+                            cur.clear()
+                        }
+                    }
+                    else -> cur.append(ch)
+                }
+            }
+        }
+        if (cur.isNotEmpty()) result.add(cur.toString())
+        return result
+    }
+
+    private fun resolveLinuxExecCommand(tokens: List<String>): String? {
+        if (tokens.isEmpty()) return null
+        var idx = 0
+        while (idx < tokens.size) {
+            val t = tokens[idx]
+            val base = File(t).name
+            if (base == "env") {
+                idx++
+                while (idx < tokens.size && (tokens[idx].contains('=') || tokens[idx].startsWith("-"))) {
+                    idx++
+                }
+                continue
+            }
+            if (t.contains('=') && !t.startsWith("/")) {
+                idx++
+                continue
+            }
+            if (base == "flatpak") {
+                idx++
+                if (idx < tokens.size && tokens[idx] == "run") idx++
+                while (idx < tokens.size && tokens[idx].startsWith("-")) {
+                    val flag = tokens[idx]
+                    idx++
+                    if (flag == "--command" && idx < tokens.size) {
+                        return tokens[idx]
+                    }
+                }
+                val appId = tokens.getOrNull(idx) ?: return null
+                return appId.substringAfterLast('.').lowercase(Locale.ROOT)
+            }
+            return t
+        }
+        return null
     }
 }
 

@@ -105,6 +105,25 @@ class AuroraStrings(val isRu: Boolean = true) {
     val particleStars = s("Звёзды", "Stars")
     val splitTunnelTitle = s("Раздельный туннель", "Split tunneling")
     val splitTunnelSub = s("Выбор приложений для работы через VPN или напрямую", "Choose which apps use the VPN or connect directly")
+    val connectionModeTitle = s("Режим подключения", "Connection mode")
+    val connectionModeProxy = s("Системный прокси", "System Proxy")
+    val connectionModeTun = s("Туннель (TUN)", "System Tunnel (TUN)")
+    val connectionModeProxyHint = s(
+        "Настраивает системный прокси без прав администратора. Подходит для браузеров и большинства приложений.",
+        "Sets the system proxy without root/admin rights. Works with browsers and most apps."
+    )
+    val connectionModeTunHintLinux = s(
+        "Перенаправляет весь трафик системы (TCP/UDP, игры, терминал) через виртуальный интерфейс. Может запросить пароль администратора (pkexec).",
+        "Routes all system traffic (TCP/UDP, games, terminal) through a virtual interface. May prompt for admin password (pkexec)."
+    )
+    val connectionModeTunHintWindows = s(
+        "Перенаправляет весь трафик системы (TCP/UDP, игры, приложения) через виртуальный интерфейс. Требует запуска от имени администратора.",
+        "Routes all system traffic (TCP/UDP, games, apps) through a virtual interface. Requires running as Administrator."
+    )
+    val connectionModeReconnectHint = s(
+        "Изменение режима применится при следующем подключении.",
+        "Mode change applies on the next connection."
+    )
     val autoConnectTitle = s("Автоподключение", "Auto-connect")
     val autoConnectSub = s("Подключаться к VPN сразу при запуске", "Connect to VPN automatically on launch")
     val smartDnsTitle = s("Умный DNS", "Smart DNS")
