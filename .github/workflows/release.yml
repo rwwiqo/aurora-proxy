@@ -1,0 +1,557 @@
+name: Release Aurora Proxy
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0). Leave empty to build a draft using windows-app packageVersion.'
+        required: false
+        type: string
+        default: ''
+      draft:
+        description: 'Create or update the GitHub Release as a draft'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SING_BOX_VERSION: '1.14.11'
+  JAVA_VERSION: '17'
+  ANDROID_NDK_VERSION: '27.2.12479018'
+  ANDROID_CMAKE_VERSION: '3.22.1'
+
+jobs:
+  build-windows:
+    name: Build Windows (.msi)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $gradle = Get-Content -Raw windows-app/build.gradle.kts
+            if ($gradle -match 'packageVersion\s*=\s*"([^"]+)"') {
+              $tag = "v$($Matches[1])"
+            } else {
+              $tag = "v1.0.0"
+            }
+          }
+          $ver = $tag.TrimStart('v', 'V')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved version: $ver (tag: $tag)"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            rust-jni -> target
+
+      - name: Build Rust JNI library (aurora_jni.dll)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location rust-jni
+          cargo build --release
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path windows-app/src/main/resources/native | Out-Null
+          Copy-Item -Force rust-jni/target/release/aurora_jni.dll windows-app/src/main/resources/native/aurora_jni.dll
+
+      - name: Download pinned sing-box (Windows amd64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:SING_BOX_VERSION
+          $url = "https://github.com/SagerNet/sing-box/releases/download/v$ver/sing-box-$ver-windows-amd64.zip"
+          $zipPath = Join-Path $env:RUNNER_TEMP "sing-box-windows.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "sing-box-windows"
+
+          Write-Host "Downloading $url"
+          Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+
+          $bin = Get-ChildItem -Path $extractDir -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+          if (-not $bin) {
+            throw "sing-box.exe not found inside downloaded archive"
+          }
+          New-Item -ItemType Directory -Force -Path windows-app/src/main/resources/native | Out-Null
+          Copy-Item -Force $bin.FullName windows-app/src/main/resources/native/sing-box.exe
+
+          Get-Item windows-app/src/main/resources/native/aurora_jni.dll, windows-app/src/main/resources/native/sing-box.exe
+
+      - name: Build Windows MSI installer
+        shell: pwsh
+        working-directory: windows-app
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\gradlew.bat packageMsi --no-daemon
+
+      - name: Stage Windows MSI artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem -Path windows-app/build/compose/binaries/main/msi -Filter "*.msi" | Select-Object -First 1
+          if (-not $msi) {
+            throw "No .msi file produced under windows-app/build/compose/binaries/main/msi"
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $dest = "dist/Aurora-Proxy-${{ steps.version.outputs.version }}-windows-x64.msi"
+          Copy-Item -Force $msi.FullName $dest
+          Write-Host "Staged $dest ($((Get-Item $dest).Length) bytes)"
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msi
+          path: dist/*.msi
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (.tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            VER_FROM_GRADLE="$(sed -nE 's/.*packageVersion\s*=\s*"([^"]+)".*/\1/p' windows-app/build.gradle.kts | head -n1)"
+            TAG="v${VER_FROM_GRADLE:-1.0.0}"
+          fi
+          VER="${TAG#v}"
+          VER="${VER#V}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VER} (tag: ${TAG})"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            rust-jni -> target
+
+      - name: Build Rust JNI library (libaurora_jni.so)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust-jni && cargo build --release)
+          mkdir -p windows-app/src/main/resources/native
+          cp rust-jni/target/release/libaurora_jni.so windows-app/src/main/resources/native/libaurora_jni.so
+
+      - name: Download pinned sing-box (Linux amd64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${SING_BOX_VERSION}"
+          URL="https://github.com/SagerNet/sing-box/releases/download/v${VER}/sing-box-${VER}-linux-amd64.tar.gz"
+          TMP_DIR="${RUNNER_TEMP}/sing-box-linux"
+          mkdir -p "${TMP_DIR}" windows-app/src/main/resources/native
+
+          echo "Downloading ${URL}"
+          curl -fsSL "${URL}" -o "${TMP_DIR}/sing-box.tar.gz"
+          tar -xzf "${TMP_DIR}/sing-box.tar.gz" -C "${TMP_DIR}"
+
+          BIN_PATH="$(find "${TMP_DIR}" -type f -name 'sing-box' | head -n1)"
+          if [ -z "${BIN_PATH}" ]; then
+            echo "::error::sing-box binary not found in downloaded archive"
+            exit 1
+          fi
+          cp "${BIN_PATH}" windows-app/src/main/resources/native/sing-box
+          chmod +x windows-app/src/main/resources/native/sing-box
+
+          ls -lh windows-app/src/main/resources/native/libaurora_jni.so windows-app/src/main/resources/native/sing-box
+
+      - name: Build Linux distributable
+        shell: bash
+        working-directory: windows-app
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew createDistributable --no-daemon
+
+      - name: Package universal Linux tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_ROOT="windows-app/build/compose/binaries/main/app"
+          if [ -d "${APP_ROOT}/aurora-proxy" ]; then
+            SRC_DIR="${APP_ROOT}/aurora-proxy"
+          elif [ -d "${APP_ROOT}/Aurora Proxy" ]; then
+            SRC_DIR="${APP_ROOT}/Aurora Proxy"
+          else
+            echo "::error::Could not locate Compose distributable under ${APP_ROOT}"
+            ls -la "${APP_ROOT}" || true
+            exit 1
+          fi
+
+          STAGE_DIR="${RUNNER_TEMP}/aurora-proxy-linux-stage"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}/aurora-proxy"
+          cp -a "${SRC_DIR}/." "${STAGE_DIR}/aurora-proxy/"
+
+          # Include desktop entry and icon for convenient user installation
+          mkdir -p "${STAGE_DIR}/aurora-proxy/share"
+          cp packaging/arch/aurora-proxy.desktop "${STAGE_DIR}/aurora-proxy/share/aurora-proxy.desktop"
+          cp windows-app/src/main/resources/aurora-proxy.png "${STAGE_DIR}/aurora-proxy/share/aurora-proxy.png"
+
+          mkdir -p dist
+          OUT_FILE="dist/aurora-proxy-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz"
+          tar -C "${STAGE_DIR}" -czf "${OUT_FILE}" aurora-proxy
+          ls -lh "${OUT_FILE}"
+
+      - name: Upload Linux tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: dist/aurora-proxy-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            VER_FROM_GRADLE="$(sed -nE 's/.*versionName\s*=\s*"([^"]+)".*/\1/p' android-app/app/build.gradle.kts | head -n1)"
+            TAG="v${VER_FROM_GRADLE:-1.0.0}"
+          fi
+          VER="${TAG#v}"
+          VER="${VER#V}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: ${VER} (tag: ${TAG})"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Android SDK, NDK, and CMake
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components (compileSdk 37, NDK, CMake)
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platforms;android-37" \
+            "build-tools;36.0.0" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${ANDROID_CMAKE_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            rust-jni -> target
+
+      - name: Build Rust JNI libraries for Android (arm64-v8a & x86_64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/aarch64-linux-android26-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${NDK_BIN}/x86_64-linux-android26-clang"
+          export CC_aarch64_linux_android="${NDK_BIN}/aarch64-linux-android26-clang"
+          export CC_x86_64_linux_android="${NDK_BIN}/x86_64-linux-android26-clang"
+          export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
+          export AR_x86_64_linux_android="${NDK_BIN}/llvm-ar"
+
+          (cd rust-jni && cargo build --release --target aarch64-linux-android)
+          (cd rust-jni && cargo build --release --target x86_64-linux-android)
+
+          ls -lh \
+            rust-jni/target/aarch64-linux-android/release/libaurora_jni.so \
+            rust-jni/target/x86_64-linux-android/release/libaurora_jni.so
+
+      - name: Cache libbox.aar
+        id: libbox-cache
+        uses: actions/cache@v4
+        with:
+          path: android-app/app/libs/libbox.aar
+          key: libbox-aar-${{ env.SING_BOX_VERSION }}
+
+      - name: Setup Go (for libbox.aar build if not cached)
+        if: steps.libbox-cache.outputs.cache-hit != 'true' && vars.LIBBOX_AAR_URL == ''
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Prepare libbox.aar
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          LIBBOX_AAR_URL: ${{ vars.LIBBOX_AAR_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p android-app/app/libs
+          if [ -n "${LIBBOX_AAR_URL}" ]; then
+            echo "Downloading prebuilt libbox.aar from configured LIBBOX_AAR_URL..."
+            curl -fsSL "${LIBBOX_AAR_URL}" -o android-app/app/libs/libbox.aar
+          else
+            echo "Building libbox.aar from SagerNet/sing-box v${SING_BOX_VERSION}..."
+            export PATH="$(go env GOPATH)/bin:${PATH}"
+            go install -v github.com/sagernet/gomobile/cmd/gomobile@latest
+            go install -v github.com/sagernet/gomobile/cmd/gobind@latest
+            gomobile init
+            SINGBOX_SRC="${RUNNER_TEMP}/sing-box"
+            rm -rf "${SINGBOX_SRC}"
+            git clone --depth 1 --branch "v${SING_BOX_VERSION}" https://github.com/SagerNet/sing-box.git "${SINGBOX_SRC}"
+            (
+              cd "${SINGBOX_SRC}"
+              go run ./cmd/internal/build_libbox -target android
+            )
+            BUILT_AAR="$(find "${SINGBOX_SRC}" -maxdepth 3 -name 'libbox.aar' | head -n1)"
+            if [ -z "${BUILT_AAR}" ]; then
+              echo "::error::libbox.aar was not produced by build_libbox"
+              exit 1
+            fi
+            cp "${BUILT_AAR}" android-app/app/libs/libbox.aar
+          fi
+          ls -lh android-app/app/libs/libbox.aar
+
+      - name: Configure Android release signing (optional secrets)
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PRESENT=0
+          MISSING=()
+          for VAR_NAME in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -n "${!VAR_NAME:-}" ]; then
+              PRESENT=$((PRESENT + 1))
+            else
+              MISSING+=("${VAR_NAME}")
+            fi
+          done
+
+          if [ "${PRESENT}" -eq 4 ]; then
+            KEYSTORE_PATH="${GITHUB_WORKSPACE}/android-app/aurora-release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+
+            {
+              printf 'storeFile=%s\n' "${KEYSTORE_PATH}"
+              printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
+              printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS}"
+              printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
+            } > android-app/keystore.properties
+            chmod 600 android-app/keystore.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Configured Android release signing."
+          elif [ "${PRESENT}" -eq 0 ]; then
+            echo "::warning::Android signing secrets are not set. Building an unsigned release APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Incomplete Android signing configuration. Missing secrets: ${MISSING[*]}"
+            exit 1
+          fi
+
+      - name: Build Android release APK
+        shell: bash
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Cleanup signing secrets from runner
+        if: always()
+        shell: bash
+        run: |
+          rm -f android-app/aurora-release.jks android-app/keystore.properties
+
+      - name: Stage Android APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_DIR="android-app/app/build/outputs/apk/release"
+          mkdir -p dist
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ] && [ -f "${APK_DIR}/app-release.apk" ]; then
+            OUT_APK="dist/aurora-proxy-${{ steps.version.outputs.version }}-android.apk"
+            cp "${APK_DIR}/app-release.apk" "${OUT_APK}"
+          elif [ -f "${APK_DIR}/app-release-unsigned.apk" ]; then
+            OUT_APK="dist/aurora-proxy-${{ steps.version.outputs.version }}-android-unsigned.apk"
+            cp "${APK_DIR}/app-release-unsigned.apk" "${OUT_APK}"
+          else
+            FIRST_APK="$(find "${APK_DIR}" -maxdepth 1 -name '*.apk' | head -n1)"
+            if [ -z "${FIRST_APK}" ]; then
+              echo "::error::No APK found in ${APK_DIR}"
+              ls -la "${APK_DIR}" || true
+              exit 1
+            fi
+            OUT_APK="dist/aurora-proxy-${{ steps.version.outputs.version }}-android.apk"
+            cp "${FIRST_APK}" "${OUT_APK}"
+          fi
+          ls -lh "${OUT_APK}"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-linux, build-android]
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF_NAME}"
+            DRAFT="false"
+          else
+            if [ -n "${INPUT_TAG}" ]; then
+              TAG="${INPUT_TAG}"
+            else
+              VER_FROM_GRADLE="$(sed -nE 's/.*packageVersion\s*=\s*"([^"]+)".*/\1/p' windows-app/build.gradle.kts | head -n1)"
+              TAG="v${VER_FROM_GRADLE:-1.0.0}"
+            fi
+            DRAFT="${INPUT_DRAFT}"
+          fi
+
+          PRERELEASE="false"
+          if [[ "${TAG}" == *"-"* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Release tag=${TAG} draft=${DRAFT} prerelease=${PRERELEASE}"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum *.msi *.tar.gz *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Aurora Proxy ${{ steps.meta.outputs.tag }}
+          draft: ${{ steps.meta.outputs.draft == 'true' }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.msi
+            release-assets/*.tar.gz
+            release-assets/*.apk
+            release-assets/SHA256SUMS.txt
