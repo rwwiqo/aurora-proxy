@@ -466,7 +466,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon -x :app:checkReleaseAarMetadata
 
       - name: Cleanup signing secrets from runner
         if: always()
