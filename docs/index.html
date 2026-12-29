@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="aurora">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aurora Proxy — Cross-Platform VPN &amp; Proxy Client</title>
+  <meta
+    name="description"
+    content="Aurora Proxy is a fast, lightweight, aurora-glass VPN & Proxy client for Windows, Linux, and Android powered by Rust and sing-box."
+  />
+  <meta name="theme-color" content="#050a14" />
+  <link rel="icon" type="image/png" href="assets/aurora-proxy.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Animated Aurora Ambient Backdrop -->
+  <div class="aurora-backdrop" aria-hidden="true">
+    <div class="aurora-blob blob-1"></div>
+    <div class="aurora-blob blob-2"></div>
+    <div class="aurora-blob blob-3"></div>
+    <div class="aurora-grid"></div>
+  </div>
+
+  <!-- Top Navigation -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="Aurora Proxy Home">
+        <img src="assets/aurora-proxy.png" alt="Aurora Proxy icon" class="brand-icon" width="36" height="36" />
+        <span class="brand-name">Aurora Proxy</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#showcase">Showcase</a>
+        <a href="#downloads">Download</a>
+        <a href="#install">Install Guide</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="palette-switcher" role="group" aria-label="Switch Aurora color palette">
+          <button type="button" class="swatch swatch-aurora is-active" data-set-theme="aurora" title="Aurora Green" aria-label="Aurora Green theme"></button>
+          <button type="button" class="swatch swatch-cobalt" data-set-theme="cobalt" title="Cobalt Blue" aria-label="Cobalt Blue theme"></button>
+          <button type="button" class="swatch swatch-nebula" data-set-theme="nebula" title="Violet Nebula" aria-label="Violet Nebula theme"></button>
+        </div>
+        <a
+          href="https://github.com/rwwiqo/aurora-proxy"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-ghost btn-sm"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M12 0.5C5.37 0.5 0 5.87 0 12.5c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.09-.74.08-.73.08-.73 1.21.08 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.66-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.17 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.65.24 2.87.12 3.17.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.62-5.49 5.92.43.37.81 1.1.81 2.22 0 1.61-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.3 24 17.8 24 12.5 24 5.87 18.63 0.5 12 0.5z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="release-pill glass-pill" id="release-status-pill">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span id="release-version-text">Checking latest release…</span>
+            <span class="pill-sep" aria-hidden="true">·</span>
+            <span id="release-date-text">GitHub Releases</span>
+          </div>
+
+          <h1 class="hero-title">
+            Private networking, <span class="gradient-text">crafted in aurora glass.</span>
+          </h1>
+
+          <p class="hero-subtitle">
+            A fast, lightweight, open-source VPN &amp; Proxy client for
+            <strong>Windows</strong>, <strong>Linux</strong>, and <strong>Android</strong>.
+            Powered by a native <strong>Rust</strong> core and <strong>sing-box</strong> engine with
+            TUN &amp; System Proxy modes, split tunneling, ad blocking, and a built-in media player.
+          </p>
+
+          <div class="hero-cta-group">
+            <a
+              id="primary-download-btn"
+              href="https://github.com/rwwiqo/aurora-proxy/releases/latest"
+              class="btn btn-primary btn-lg"
+            >
+              <span class="btn-icon" id="primary-download-icon" aria-hidden="true">↓</span>
+              <span class="btn-text-wrap">
+                <span id="primary-download-label">Download Aurora Proxy</span>
+                <small id="primary-download-meta">Detecting your platform…</small>
+              </span>
+            </a>
+
+            <a href="#downloads" class="btn btn-glass btn-lg">
+              All Platforms
+            </a>
+          </div>
+
+          <p class="hero-fallback-note" id="api-fallback-note" hidden>
+            GitHub API rate limit reached or unavailable — direct links point to
+            <a href="https://github.com/rwwiqo/aurora-proxy/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a>.
+          </p>
+
+          <div class="hero-metrics">
+            <div class="metric-item">
+              <strong>10+</strong>
+              <span>Modern Protocols</span>
+            </div>
+            <div class="metric-item">
+              <strong>3 OS</strong>
+              <span>Windows · Linux · Android</span>
+            </div>
+            <div class="metric-item">
+              <strong>Rust</strong>
+              <span>Native JNI + sing-box</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="glass-frame hero-mockup-card">
+            <img
+              src="assets/desktop-mockup.svg"
+              alt="Aurora Proxy Desktop Interface Preview"
+              class="hero-mockup-img"
+              width="960"
+              height="600"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">BUILT FOR SPEED &amp; CONTROL</span>
+          <h2 class="section-title">Everything you need in one cohesive client</h2>
+          <p class="section-subtitle">
+            Engineered with native Rust performance and a liquid-glass Compose interface that stays out of your way.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="glass-card feature-card">
+            <div class="feature-icon" aria-hidden="true">⚡</div>
+            <h3>TUN &amp; System Proxy Modes</h3>
+            <p>
+              Route every packet through a full-device TUN interface or switch to zero-elevation
+              System Proxy mode on Windows and Linux with clean automatic teardown.
+            </p>
+          </article>
+
+          <article class="glass-card feature-card">
+            <div class="feature-icon" aria-hidden="true">🔀</div>
+            <h3>Smart Split Tunneling</h3>
+            <p>
+              Choose exactly which apps, local subnets, or domains bypass the proxy so local
+              tools, games, and LAN services remain direct and low-latency.
+            </p>
+          </article>
+
+          <article class="glass-card feature-card">
+            <div class="feature-icon" aria-hidden="true">🎵</div>
+            <h3>Built-in Media Player</h3>
+            <p>
+              Integrated mini &amp; expanded player with native <strong>SMTC</strong> support on
+              Windows and <strong>MPRIS</strong> (<code>playerctl</code> / PipeWire) on Linux.
+            </p>
+          </article>
+
+          <article class="glass-card feature-card">
+            <div class="feature-icon" aria-hidden="true">🛡️</div>
+            <h3>Ad &amp; Tracker Blocker</h3>
+            <p>
+              DNS-level and routing-rule filtering stops intrusive ads, telemetry endpoints, and
+              malicious trackers across every connected app.
+            </p>
+          </article>
+
+          <article class="glass-card feature-card">
+            <div class="feature-icon" aria-hidden="true">🔄</div>
+            <h3>Seamless Auto-Updates</h3>
+            <p>
+              Checks GitHub Releases directly and handles safe in-app upgrades for Windows
+              (<code>.msi</code>) and Linux (<code>.tar.gz</code>) with clean VPN shutdown.
+            </p>
+          </article>
+
+          <article class="glass-card feature-card">
+            <div class="feature-icon" aria-hidden="true">🌐</div>
+            <h3>Multi-Protocol sing-box Core</h3>
+            <p>
+              Import subscriptions with one click and connect over modern encrypted transports with
+              parallel latency testing and instant server switching.
+            </p>
+          </article>
+        </div>
+
+        <!-- Protocols Strip -->
+        <div class="protocols-bar glass-card">
+          <span class="protocols-label">Supported Protocols</span>
+          <div class="protocol-chips">
+            <span class="chip">VLESS Reality</span>
+            <span class="chip">VMess</span>
+            <span class="chip">Trojan</span>
+            <span class="chip">Hysteria2</span>
+            <span class="chip">Hysteria</span>
+            <span class="chip">TUIC v5</span>
+            <span class="chip">WireGuard</span>
+            <span class="chip">Shadowsocks</span>
+            <span class="chip">AnyTLS</span>
+            <span class="chip">SOCKS5</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Platform Preview Showcase -->
+    <section id="showcase" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">CROSS-PLATFORM EXPERIENCE</span>
+          <h2 class="section-title">Designed natively for every screen</h2>
+          <p class="section-subtitle">
+            Explore how Aurora Proxy adapts to Windows, Linux, and Android while keeping your workflow familiar.
+          </p>
+        </div>
+
+        <div class="showcase-shell glass-card">
+          <div class="platform-tabs" role="tablist" aria-label="Platform previews">
+            <button
+              type="button"
+              class="tab-btn is-active"
+              role="tab"
+              id="tab-windows"
+              aria-selected="true"
+              aria-controls="panel-windows"
+              data-platform-tab="windows"
+            >
+              Windows
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tab-linux"
+              aria-selected="false"
+              aria-controls="panel-linux"
+              data-platform-tab="linux"
+            >
+              Linux
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tab-android"
+              aria-selected="false"
+              aria-controls="panel-android"
+              data-platform-tab="android"
+            >
+              Android
+            </button>
+          </div>
+
+          <div class="showcase-panels">
+            <!-- Windows Panel -->
+            <div class="showcase-panel is-active" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
+              <div class="panel-visual">
+                <img src="assets/desktop-mockup.svg" alt="Aurora Proxy on Windows" class="preview-desktop-img" width="960" height="600" />
+              </div>
+              <div class="panel-info">
+                <span class="badge-tag">Windows 10 / 11 (64-bit)</span>
+                <h3>Effortless desktop performance</h3>
+                <p>
+                  Shipped as a clean per-user <code>.msi</code> installer with a tuned Compose Desktop
+                  runtime and native Rust JNI bridge.
+                </p>
+                <ul class="check-list">
+                  <li>One-click switch between <strong>TUN</strong> and <strong>System Proxy</strong></li>
+                  <li>Native <strong>Windows SMTC</strong> media integration &amp; tray controls</li>
+                  <li>Built-in <code>.msi</code> auto-updater from GitHub Releases</li>
+                  <li>7 curated aurora palettes + English &amp; Russian UI</li>
+                </ul>
+              </div>
+            </div>
+
+            <!-- Linux Panel -->
+            <div class="showcase-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
+              <div class="panel-visual">
+                <img src="assets/desktop-mockup.svg" alt="Aurora Proxy on Linux" class="preview-desktop-img" width="960" height="600" />
+              </div>
+              <div class="panel-info">
+                <span class="badge-tag">Universal x86_64 · Arch PKGBUILD</span>
+                <h3>First-class Linux citizen</h3>
+                <p>
+                  Works out of the box on GNOME, KDE Plasma, Hyprland, and more via universal
+                  <code>.tar.gz</code> or Arch Linux <code>PKGBUILD</code>.
+                </p>
+                <ul class="check-list">
+                  <li><strong>System Proxy</strong> via <code>gsettings</code> / <code>kwriteconfig6</code> with clean disconnect reset</li>
+                  <li><strong>TUN Mode</strong> with <code>pkexec</code> elevation &amp; zero zombie processes</li>
+                  <li><strong>MPRIS</strong> media control via <code>playerctl</code> &amp; PipeWire volume</li>
+                  <li>Self-updating <code>.tar.gz</code> updater supporting portable &amp; <code>/opt/aurora-proxy</code></li>
+                </ul>
+              </div>
+            </div>
+
+            <!-- Android Panel -->
+            <div class="showcase-panel" role="tabpanel" id="panel-android" aria-labelledby="tab-android" hidden>
+              <div class="panel-visual panel-visual-mobile">
+                <img src="assets/mobile-mockup.svg" alt="Aurora Proxy on Android" class="preview-mobile-img" width="360" height="680" />
+              </div>
+              <div class="panel-info">
+                <span class="badge-tag">Android 8.0+ (API 26+)</span>
+                <h3>Pocket-sized aurora glass</h3>
+                <p>
+                  Built with Jetpack Compose and native <code>libbox</code> / Rust JNI for smooth
+                  60–120 Hz animations and battery-friendly background tunneling.
+                </p>
+                <ul class="check-list">
+                  <li>Native Android <code>VpnService</code> with instant reconnect</li>
+                  <li>Per-app <strong>Split Tunneling</strong> to include or exclude apps</li>
+                  <li>Built-in DNS Ad &amp; Tracker Blocker</li>
+                  <li>Supports <code>arm64-v8a</code> and <code>x86_64</code> devices</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Downloads Section -->
+    <section id="downloads" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">DIRECT FROM GITHUB RELEASES</span>
+          <h2 class="section-title">Download Aurora Proxy</h2>
+          <p class="section-subtitle" id="downloads-subtitle">
+            Always up to date with the latest stable build from <code>rwwiqo/aurora-proxy</code>.
+          </p>
+        </div>
+
+        <div class="downloads-grid">
+          <!-- Windows Card -->
+          <article class="glass-card download-card" data-os-card="windows">
+            <div class="card-top">
+              <div class="os-badge os-windows">Windows</div>
+              <span class="recommended-pill" hidden>Recommended for you</span>
+            </div>
+            <h3>Windows Installer</h3>
+            <p class="card-desc">Windows 10 / 11 (64-bit). Per-user <code>.msi</code> installer with auto-updater.</p>
+            <div class="asset-meta" id="meta-windows">Format: .msi · Latest release</div>
+            <a
+              id="dl-windows"
+              href="https://github.com/rwwiqo/aurora-proxy/releases/latest"
+              class="btn btn-card"
+            >
+              Download .MSI
+            </a>
+          </article>
+
+          <!-- Linux Card -->
+          <article class="glass-card download-card" data-os-card="linux">
+            <div class="card-top">
+              <div class="os-badge os-linux">Linux</div>
+              <span class="recommended-pill" hidden>Recommended for you</span>
+            </div>
+            <h3>Linux Universal &amp; Arch</h3>
+            <p class="card-desc">Universal <code>x86_64</code> portable <code>.tar.gz</code> archive, plus Arch Linux <code>PKGBUILD</code>.</p>
+            <div class="asset-meta" id="meta-linux">Format: .tar.gz · Latest release</div>
+            <a
+              id="dl-linux"
+              href="https://github.com/rwwiqo/aurora-proxy/releases/latest"
+              class="btn btn-card"
+            >
+              Download .TAR.GZ
+            </a>
+          </article>
+
+          <!-- Android Card -->
+          <article class="glass-card download-card" data-os-card="android">
+            <div class="card-top">
+              <div class="os-badge os-android">Android</div>
+              <span class="recommended-pill" hidden>Recommended for you</span>
+            </div>
+            <h3>Android APK</h3>
+            <p class="card-desc">Android 8.0+ (API 26+). Supports <code>arm64-v8a</code> and <code>x86_64</code>.</p>
+            <div class="asset-meta" id="meta-android">Format: .apk · Latest release</div>
+            <a
+              id="dl-android"
+              href="https://github.com/rwwiqo/aurora-proxy/releases/latest"
+              class="btn btn-card"
+            >
+              Download .APK
+            </a>
+          </article>
+        </div>
+
+        <div class="releases-footer-link">
+          <a
+            id="all-releases-link"
+            href="https://github.com/rwwiqo/aurora-proxy/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            View full changelog, checksums &amp; older versions on GitHub Releases →
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Install Guide -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">QUICK START</span>
+          <h2 class="section-title">Up and running in under a minute</h2>
+        </div>
+
+        <div class="install-grid">
+          <div class="glass-card install-card">
+            <div class="install-head">
+              <h3>Linux (Universal .tar.gz)</h3>
+              <button type="button" class="copy-btn" data-copy-target="code-linux-tar">Copy</button>
+            </div>
+            <pre><code id="code-linux-tar">tar -xzf aurora-proxy-*-linux-x86_64.tar.gz
+cd aurora-proxy
+./bin/"Aurora Proxy"</code></pre>
+          </div>
+
+          <div class="glass-card install-card">
+            <div class="install-head">
+              <h3>Arch Linux (PKGBUILD)</h3>
+              <button type="button" class="copy-btn" data-copy-target="code-linux-arch">Copy</button>
+            </div>
+            <pre><code id="code-linux-arch">git clone https://github.com/rwwiqo/aurora-proxy.git
+cd aurora-proxy/packaging/arch
+makepkg -si</code></pre>
+          </div>
+
+          <div class="glass-card install-card">
+            <div class="install-head">
+              <h3>Windows &amp; Android</h3>
+            </div>
+            <ol class="steps-list">
+              <li><strong>Windows:</strong> Download and run the <code>.msi</code> installer, then import a subscription URL or paste any node link.</li>
+              <li><strong>Android:</strong> Install the <code>.apk</code>, allow VPN permission when prompted, and tap the Aurora orb to connect.</li>
+              <li><strong>Modes:</strong> Choose <strong>TUN</strong> for full-device protection or <strong>System Proxy</strong> for zero-elevation desktop use.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/aurora-proxy.png" alt="" width="28" height="28" class="brand-icon" />
+        <span><strong>Aurora Proxy</strong> — Open-source VPN &amp; Proxy client</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/rwwiqo/aurora-proxy" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/rwwiqo/aurora-proxy/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/rwwiqo/aurora-proxy/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+        <a href="mailto:rwwiqo@gmail.com">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 680" width="360" height="680" role="img" aria-label="Aurora Proxy Android UI Mockup">
+  <defs>
+    <linearGradient id="mobBg" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#0b0719"/>
+      <stop offset="50%" stop-color="#160d2e"/>
+      <stop offset="100%" stop-color="#0c1b38"/>
+    </linearGradient>
+    <radialGradient id="mobGlow" cx="50%" cy="28%" r="55%">
+      <stop offset="0%" stop-color="#a98cff" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#57d2ff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0b0719" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mobOrb" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
+      <stop offset="0%" stop-color="#e0d4ff"/>
+      <stop offset="48%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Phone Bezel -->
+  <rect x="6" y="6" width="348" height="668" rx="44" fill="#060812" stroke="#c8b6ff" stroke-opacity="0.28" stroke-width="2"/>
+  <!-- Screen -->
+  <rect x="16" y="16" width="328" height="648" rx="36" fill="url(#mobBg)"/>
+  <rect x="16" y="16" width="328" height="648" rx="36" fill="url(#mobGlow)"/>
+
+  <!-- Dynamic Camera Pill -->
+  <rect x="132" y="28" width="96" height="20" rx="10" fill="#060812"/>
+
+  <!-- Top Header -->
+  <text x="36" y="78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="18" font-weight="800" fill="#f6f2ff">Aurora Proxy</text>
+  <rect x="244" y="58" width="80" height="26" rx="13" fill="#251c52" stroke="#c8b6ff" stroke-opacity="0.35"/>
+  <text x="284" y="75" text-anchor="middle" font-family="monospace" font-size="11" fill="#e0d4ff">Android</text>
+
+  <!-- Connect Mascot Orb -->
+  <circle cx="180" cy="198" r="72" fill="#a78bfa" opacity="0.14"/>
+  <circle cx="180" cy="198" r="64" fill="none" stroke="#c8b6ff" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="5 5"/>
+  <circle cx="180" cy="198" r="52" fill="url(#mobOrb)"/>
+  <rect x="159" y="185" width="11" height="23" rx="5.5" fill="#0b0719" transform="rotate(-14 164 196)"/>
+  <rect x="187" y="180" width="11" height="23" rx="5.5" fill="#0b0719" transform="rotate(-14 192 191)"/>
+
+  <text x="180" y="284" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#f6f2ff">Protected · VpnService</text>
+  <text x="180" y="304" text-anchor="middle" font-family="monospace" font-size="11.5" fill="#b3a8d6">VLESS Reality · 28 ms</text>
+
+  <!-- Quick Pills -->
+  <g transform="translate(34, 326)" font-family="-apple-system, sans-serif" font-size="11.5" font-weight="600">
+    <rect width="140" height="32" rx="14" fill="#251c52" stroke="#c8b6ff" stroke-opacity="0.4"/>
+    <text x="70" y="21" text-anchor="middle" fill="#e0d4ff">Split Tunnel · 6 apps</text>
+
+    <rect x="152" width="140" height="32" rx="14" fill="#251c52" stroke="#57d2ff" stroke-opacity="0.4"/>
+    <text x="222" y="21" text-anchor="middle" fill="#bae6fd">Ad Blocker · Active</text>
+  </g>
+
+  <!-- Server Cards -->
+  <g transform="translate(34, 378)">
+    <rect width="292" height="58" rx="16" fill="#251c52" fill-opacity="0.88" stroke="#b49bff" stroke-opacity="0.7" stroke-width="1.5"/>
+    <text x="18" y="26" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#f6f2ff">DE · Frankfurt-01</text>
+    <text x="18" y="44" font-family="monospace" font-size="11" fill="#b3a8d6">VLESS · Reality</text>
+    <text x="242" y="34" font-family="monospace" font-size="12" font-weight="700" fill="#98ffc2">28 ms</text>
+
+    <rect y="70" width="292" height="58" rx="16" fill="#1a1338" stroke="#c8b6ff" stroke-opacity="0.18"/>
+    <text x="18" y="96" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#f6f2ff">NL · Amsterdam-04</text>
+    <text x="18" y="114" font-family="monospace" font-size="11" fill="#b3a8d6">Hysteria2 · UDP</text>
+    <text x="242" y="104" font-family="monospace" font-size="12" font-weight="700" fill="#7dd3fc">34 ms</text>
+
+    <rect y="140" width="292" height="58" rx="16" fill="#1a1338" stroke="#c8b6ff" stroke-opacity="0.18"/>
+    <text x="18" y="166" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="600" fill="#f6f2ff">SG · Singapore-02</text>
+    <text x="18" y="184" font-family="monospace" font-size="11" fill="#b3a8d6">TUIC v5 · QUIC</text>
+    <text x="242" y="174" font-family="monospace" font-size="12" font-weight="700" fill="#fde68a">94 ms</text>
+  </g>
+
+  <!-- Bottom Nav Bar -->
+  <rect x="48" y="604" width="264" height="44" rx="22" fill="#201943" stroke="#c8b6ff" stroke-opacity="0.25"/>
+  <g font-family="-apple-system, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
+    <text x="98" y="630" fill="#e0d4ff">Home</text>
+    <text x="180" y="630" fill="#94a3b8">Subs</text>
+    <text x="262" y="630" fill="#94a3b8">Settings</text>
+  </g>
+</svg>
