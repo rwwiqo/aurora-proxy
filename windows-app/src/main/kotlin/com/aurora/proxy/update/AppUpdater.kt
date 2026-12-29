@@ -49,8 +49,8 @@ sealed interface UpdateStatus {
 
 @Immutable
 data class UpdateUiState(
-    val currentVersionName: String = "1.0.0",
-    val currentVersionCode: Long = 10L,
+    val currentVersionName: String = "1.1.0",
+    val currentVersionCode: Long = 11L,
     val status: UpdateStatus = UpdateStatus.Idle,
     val availableRelease: AppReleaseInfo? = null,
     val bannerDismissed: Boolean = false,
@@ -74,8 +74,8 @@ object AppUpdateManager {
         val pendingFallback = readAndClearPendingFallbackMessage()
         _state.update {
             it.copy(
-                currentVersionName = "1.0.0",
-                currentVersionCode = 10L,
+                currentVersionName = "1.1.0",
+                currentVersionCode = 11L,
                 status = if (pendingFallback != null) UpdateStatus.Error(pendingFallback) else it.status
             )
         }

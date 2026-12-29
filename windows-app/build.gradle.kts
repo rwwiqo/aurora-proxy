@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.aurora.proxy"
-version = "1.0.0"
+version = "1.1.0"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -55,7 +55,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe, TargetFormat.Msi, TargetFormat.Deb, TargetFormat.Rpm)
             packageName = "Aurora Proxy"
-            packageVersion = "1.0.0"
+            packageVersion = "1.1.0"
             description = "Aurora Proxy — VPN & Proxy Client"
             vendor = "Aurora"
 
@@ -70,8 +70,8 @@ compose.desktop {
 
             linux {
                 packageName = "aurora-proxy"
-                debPackageVersion = "1.0.0"
-                rpmPackageVersion = "1.0.0"
+                debPackageVersion = "1.1.0"
+                rpmPackageVersion = "1.1.0"
                 debMaintainer = "rwwiqo@gmail.com"
                 menuGroup = "Network"
                 appCategory = "Network"
