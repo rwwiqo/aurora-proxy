@@ -202,35 +202,6 @@ impl ksni::Tray for AuroraLinuxTray {
         }
 
         items.push(
-            SubMenu {
-                label: self.state.mode_label.clone(),
-                icon_name: "preferences-system-network-symbolic".into(),
-                submenu: vec![
-                    CheckmarkItem {
-                        label: self.state.mode_proxy_label.clone(),
-                        checked: !self.state.mode_is_tun,
-                        activate: Box::new(|_| {
-                            push_event(r#"{"type":"set_mode","mode":"proxy"}"#.to_string());
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                    CheckmarkItem {
-                        label: self.state.mode_tun_label.clone(),
-                        checked: self.state.mode_is_tun,
-                        activate: Box::new(|_| {
-                            push_event(r#"{"type":"set_mode","mode":"tun"}"#.to_string());
-                        }),
-                        ..Default::default()
-                    }
-                    .into(),
-                ],
-                ..Default::default()
-            }
-            .into(),
-        );
-
-        items.push(
             StandardItem {
                 label: self.state.diagnostics_label.clone(),
                 icon_name: "utilities-system-monitor-symbolic".into(),

@@ -33,11 +33,11 @@ data class TraySnapshot(
     val statusText: String
         get() = when {
             connected && activeServerName != null ->
-                if (isRu) "● Подключено: $activeServerName ($modeShort)"
-                else "● Connected: $activeServerName ($modeShort)"
+                if (isRu) "● Подключено: $activeServerName"
+                else "● Connected: $activeServerName"
             connected ->
-                if (isRu) "● Подключено ($modeShort)"
-                else "● Connected ($modeShort)"
+                if (isRu) "● Подключено"
+                else "● Connected"
             activeServerName != null ->
                 if (isRu) "○ Отключено · $activeServerName"
                 else "○ Disconnected · $activeServerName"
@@ -48,8 +48,8 @@ data class TraySnapshot(
 
     val tooltipTitle: String
         get() = when {
-            connected && activeServerName != null -> "Aurora Proxy — $activeServerName ($modeShort)"
-            connected -> "Aurora Proxy — ${if (isRu) "Подключено" else "Connected"} ($modeShort)"
+            connected && activeServerName != null -> "Aurora Proxy — $activeServerName"
+            connected -> "Aurora Proxy — ${if (isRu) "Подключено" else "Connected"}"
             else -> "Aurora Proxy — ${if (isRu) "Отключено" else "Disconnected"}"
         }
 

@@ -455,20 +455,6 @@ fun main(args: Array<String>) {
                             }
                         }
                     }
-                    Menu(if (isRu) "Режим подключения" else "Connection mode") {
-                        Item(
-                            (if (connectionMode == ConnectionMode.SYSTEM_PROXY) "✓ " else "   ") +
-                                if (isRu) "Системный прокси" else "System Proxy"
-                        ) {
-                            setModeFromTray(ConnectionMode.SYSTEM_PROXY)
-                        }
-                        Item(
-                            (if (connectionMode == ConnectionMode.TUN) "✓ " else "   ") +
-                                if (isRu) "Системный туннель (TUN)" else "System Tunnel (TUN)"
-                        ) {
-                            setModeFromTray(ConnectionMode.TUN)
-                        }
-                    }
                     Item(if (isRu) "Диагностика сети" else "Network Diagnostics") {
                         openDiagnosticsFromTray()
                     }

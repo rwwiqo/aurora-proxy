@@ -63,7 +63,7 @@ object VpnManager {
                 host = profile.optString("host"),
                 port = profile.optInt("port")
             )
-            val connectionMode = com.aurora.proxy.data.NetworkRouting.loadConnectionMode(context)
+            val connectionMode = ConnectionMode.SYSTEM_PROXY
             val splitConfig = com.aurora.proxy.data.NetworkRouting.loadSplit(context)
             val protection = com.aurora.proxy.data.NetworkRouting.loadProtection(context)
             val isRu = isRussian(context)

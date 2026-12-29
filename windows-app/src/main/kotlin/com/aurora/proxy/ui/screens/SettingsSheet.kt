@@ -631,63 +631,8 @@ private fun SettingsMainPage(
         }
 
         SettingsLabel(strings.sectionNetwork)
-        val isVpnConnected by com.aurora.proxy.vpn.AuroraVpnService.isConnectedFlow.collectAsState()
         LiquidGlassCard(shape = RoundedCornerShape(24.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = strings.connectionModeTitle,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = if (connectionMode == ConnectionMode.TUN) "TUN" else "Proxy",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accentGlow
-                        )
-                    }
-                    AuroraSegmented(
-                        items = listOf(strings.connectionModeProxy, strings.connectionModeTun),
-                        selectedIndex = if (connectionMode == ConnectionMode.TUN) 1 else 0,
-                        onSelect = { idx ->
-                            onConnectionModeChange(
-                                if (idx == 1) ConnectionMode.TUN else ConnectionMode.SYSTEM_PROXY
-                            )
-                        }
-                    )
-                    Text(
-                        text = when (connectionMode) {
-                            ConnectionMode.TUN -> if (DesktopPlatform.isLinux) {
-                                strings.connectionModeTunHintLinux
-                            } else {
-                                strings.connectionModeTunHintWindows
-                            }
-                            ConnectionMode.SYSTEM_PROXY -> strings.connectionModeProxyHint
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary
-                    )
-                    if (isVpnConnected) {
-                        Text(
-                            text = strings.connectionModeReconnectHint,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accentGlow
-                        )
-                    }
-                }
-                SettingsDivider()
                 NetworkEntryRow(
                     title = strings.splitTunnelTitle,
                     subtitle = when (splitConfig.mode) {
