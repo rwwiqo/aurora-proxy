@@ -393,16 +393,33 @@ object AuroraVpnService {
             return Result.failure(IllegalStateException(msg))
         }
 
-        // Prefer granting Linux capabilities once to our bundled sing-box binary so sing-box runs
-        // as the current user (no root zombies, clean SIGTERM teardown, no password prompt on reconnect).
+        // Prefer granting Linux capabilities once to our bundled sing-box binary (plus a polkit rule
+        // for systemd-resolved DNS changes so polkit doesn't prompt 5x on connect/disconnect).
         val setcapPath = findLinuxTool("setcap")
         if (isBundledSingBox(singBoxExe) && setcapPath != null) {
             appendLog("Linux TUN: requesting one-time capability grant via pkexec setcap")
+            val setupScript = """
+                "${'$'}1" "cap_net_admin,cap_net_raw,cap_net_bind_service+ep" "${'$'}2" || exit ${'$'}?
+                if [ -d /etc/polkit-1/rules.d ] && [ ! -f /etc/polkit-1/rules.d/49-aurora-resolved.rules ]; then
+                  cat > /etc/polkit-1/rules.d/49-aurora-resolved.rules <<'POLKIT_EOF'
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.resolve1.") === 0 &&
+        (subject.isInGroup("wheel") || subject.isInGroup("sudo")) &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
+POLKIT_EOF
+                fi
+            """.trimIndent()
             val capResult = runCatching {
                 val capProc = ProcessBuilder(
                     "pkexec",
+                    "sh",
+                    "-c",
+                    setupScript,
+                    "_",
                     setcapPath,
-                    "cap_net_admin,cap_net_raw,cap_net_bind_service+ep",
                     singBoxExe.absolutePath
                 ).redirectErrorStream(true).start()
                 val out = capProc.inputStream.bufferedReader().readText().trim()

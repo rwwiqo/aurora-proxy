@@ -67,9 +67,10 @@ object VpnManager {
                 host = profile.optString("host"),
                 port = profile.optInt("port")
             )
+            val connectionMode = com.aurora.proxy.data.NetworkRouting.loadConnectionMode(context)
             val splitConfig = com.aurora.proxy.data.NetworkRouting.loadSplit(context)
             val protection = com.aurora.proxy.data.NetworkRouting.loadProtection(context)
-            val configJson = generateSingBoxConfig(profile, splitConfig, protection)
+            val configJson = generateSingBoxConfig(profile, splitConfig, protection, connectionMode)
             Libbox.checkConfig(configJson)
 
             Log.i(TAG, "Generated config for ${profile.optString("name")}: ${configJson.take(240)}...")
@@ -108,6 +109,9 @@ object VpnManager {
     }
 
     fun prepare(context: Context): Boolean {
+        if (com.aurora.proxy.data.NetworkRouting.loadConnectionMode(context) == com.aurora.proxy.data.ConnectionMode.PROXY) {
+            return true
+        }
         return VpnService.prepare(context) == null
     }
 
@@ -170,7 +174,8 @@ object VpnManager {
     private fun generateSingBoxConfig(
         profile: JSONObject,
         splitConfig: com.aurora.proxy.data.SplitConfig = com.aurora.proxy.data.SplitConfig(),
-        protection: com.aurora.proxy.data.ProtectionConfig = com.aurora.proxy.data.ProtectionConfig()
+        protection: com.aurora.proxy.data.ProtectionConfig = com.aurora.proxy.data.ProtectionConfig(),
+        connectionMode: com.aurora.proxy.data.ConnectionMode = com.aurora.proxy.data.ConnectionMode.default
     ): String {
         val params = profile.optJSONObject("params") ?: JSONObject()
 
@@ -250,7 +255,9 @@ object VpnManager {
                 })
             })
             put("inbounds", JSONArray().apply {
-                put(buildAndroidTunInbound(splitConfig))
+                if (connectionMode == com.aurora.proxy.data.ConnectionMode.TUN) {
+                    put(buildAndroidTunInbound(splitConfig))
+                }
 
                 put(JSONObject().apply {
                     put("type", "mixed")

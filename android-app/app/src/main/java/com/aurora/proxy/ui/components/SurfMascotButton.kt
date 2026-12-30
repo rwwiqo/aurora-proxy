@@ -486,9 +486,12 @@ fun SurfMascotButton(
     }
 
     suspend fun triggerSnowBurst() {
-        snowBurst.snapTo(0f)
-        snowBurst.animateTo(1f, tween(980, easing = CubicBezierEasing(0.16f, 0.88f, 0.30f, 1f)))
-        snowBurst.snapTo(0f)
+        try {
+            snowBurst.snapTo(0f)
+            snowBurst.animateTo(1f, tween(980, easing = CubicBezierEasing(0.16f, 0.88f, 0.30f, 1f)))
+        } finally {
+            snowBurst.snapTo(0f)
+        }
     }
 
     suspend fun settlePose() = coroutineScope {
@@ -588,8 +591,12 @@ fun SurfMascotButton(
             }
             fxJobs[0]?.cancel()
             fxJobs[0] = scope.launch {
-                celebrate.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
-                celebrate.animateTo(0f, tween(380, easing = FastOutSlowInEasing))
+                try {
+                    celebrate.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
+                    celebrate.animateTo(0f, tween(380, easing = FastOutSlowInEasing))
+                } finally {
+                    celebrate.snapTo(0f)
+                }
             }
             if (config.showMascot) {
                 startPriorityTrick {
@@ -647,8 +654,12 @@ fun SurfMascotButton(
             }
             fxJobs[0]?.cancel()
             fxJobs[0] = scope.launch {
-                celebrate.animateTo(0.55f, tween(280, easing = FastOutSlowInEasing))
-                celebrate.animateTo(0f, tween(340, easing = FastOutSlowInEasing))
+                try {
+                    celebrate.animateTo(0.55f, tween(280, easing = FastOutSlowInEasing))
+                    celebrate.animateTo(0f, tween(340, easing = FastOutSlowInEasing))
+                } finally {
+                    celebrate.snapTo(0f)
+                }
             }
             startPriorityTrick {
                 resetGestureState()
@@ -720,10 +731,18 @@ fun SurfMascotButton(
     }
 
     val pressBurst = remember { Animatable(0f) }
+    val pressBurstJob = remember { arrayOfNulls<Job>(1) }
     LaunchedEffect(isPressed) {
         if (isPressed) {
-            pressBurst.snapTo(0f)
-            pressBurst.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+            pressBurstJob[0]?.cancel()
+            pressBurstJob[0] = scope.launch {
+                try {
+                    pressBurst.snapTo(0f)
+                    pressBurst.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+                } finally {
+                    pressBurst.snapTo(0f)
+                }
+            }
         }
     }
 
@@ -1117,7 +1136,7 @@ private fun DrawScope.drawMascotHalo(
         }
     }
 
-    if (pressBurst > 0.001f) {
+    if (pressBurst > 0.001f && pressBurst < 0.999f) {
         val p = pressBurst
         withTransform({ rotate(totalRotation, pivot = center) }) {
             applyMascotShapePath(wavePath, center, radius * (1f + p * 0.42f), shapeMorph, unitShapeCoords)

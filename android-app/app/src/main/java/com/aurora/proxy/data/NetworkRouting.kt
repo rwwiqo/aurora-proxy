@@ -3,6 +3,18 @@ package com.aurora.proxy.data
 import android.content.Context
 import androidx.core.content.edit
 
+enum class ConnectionMode(val value: String) {
+    TUN("tun"),
+    PROXY("proxy");
+
+    companion object {
+        val default: ConnectionMode = TUN
+
+        fun from(value: String?): ConnectionMode =
+            entries.firstOrNull { it.value == value } ?: default
+    }
+}
+
 enum class SplitMode(val value: String) {
     OFF("off"),
     EXCLUDE("exclude"),
@@ -26,11 +38,24 @@ data class ProtectionConfig(
 object NetworkRouting {
 
     private const val PREFS_NAME = "aurora_routing_prefs"
+    private const val KEY_CONNECTION_MODE = "connection_mode"
     private const val KEY_SPLIT_MODE = "split_mode"
     private const val KEY_SPLIT_PACKAGES = "split_packages"
     private const val KEY_BLOCK_ADS = "protection_block_ads"
     private const val KEY_BLOCK_MALWARE = "protection_block_malware"
     private const val KEY_BLOCKED_TOTAL = "protection_blocked_total"
+
+    fun loadConnectionMode(context: Context): ConnectionMode {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CONNECTION_MODE, null)
+        return ConnectionMode.from(raw)
+    }
+
+    fun saveConnectionMode(context: Context, mode: ConnectionMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit(commit = true) {
+            putString(KEY_CONNECTION_MODE, mode.value)
+        }
+    }
 
     fun loadBlockedTotal(context: Context): Long {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

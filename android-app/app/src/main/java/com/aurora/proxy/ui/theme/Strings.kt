@@ -105,6 +105,17 @@ class AuroraStrings(val isRu: Boolean = true) {
     val particleStars = s("Звёзды", "Stars")
     val splitTunnelTitle = s("Раздельный туннель", "Split tunneling")
     val splitTunnelSub = s("Выбор приложений для работы через VPN или напрямую", "Choose which apps use the VPN or connect directly")
+    val connectionModeTitle = s("Режим подключения", "Connection mode")
+    val connectionModeTun = s("Туннель (TUN)", "Tunnel (TUN)")
+    val connectionModeProxy = s("Прокси", "Proxy")
+    val connectionModeShortHint = s(
+        "Туннель пускает весь телефон через VPN, а прокси работает локально на 127.0.0.1:20808.",
+        "Tunnel routes all device traffic through VPN; Proxy runs locally on 127.0.0.1:20808."
+    )
+    val connectionModeReconnectHint = s(
+        "Применится при следующем подключении.",
+        "Applies on next connection."
+    )
     val autoConnectTitle = s("Автоподключение", "Auto-connect")
     val autoConnectSub = s("Подключаться к VPN сразу при запуске", "Connect to VPN automatically on launch")
     val smartDnsTitle = s("Умный DNS", "Smart DNS")

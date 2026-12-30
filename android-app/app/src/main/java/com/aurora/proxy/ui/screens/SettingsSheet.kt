@@ -170,6 +170,12 @@ fun SettingsSheet(
         rate.roundToInt()
     }
 
+    var connectionMode by remember { mutableStateOf(com.aurora.proxy.data.NetworkRouting.loadConnectionMode(context)) }
+    fun updateConnectionMode(updated: com.aurora.proxy.data.ConnectionMode) {
+        connectionMode = updated
+        NetworkRouting.saveConnectionMode(context, updated)
+    }
+
     fun updateSplit(updated: SplitConfig) {
         splitConfig = updated
         NetworkRouting.saveSplit(context, updated)
@@ -232,9 +238,11 @@ fun SettingsSheet(
                         visualConfig = visualConfig,
                         recentLogs = recentLogs,
                         refreshRate = refreshRate,
+                        connectionMode = connectionMode,
                         splitConfig = splitConfig,
                         protectionConfig = protectionConfig,
                         onVisualConfigChange = onVisualConfigChange,
+                        onConnectionModeChange = ::updateConnectionMode,
                         onSplitChange = ::updateSplit,
                         onProtectionChange = ::updateProtection,
                         onOpenSplit = { page = 1 },
@@ -253,9 +261,11 @@ private fun SettingsMainPage(
     visualConfig: AuroraVisualConfig,
     recentLogs: List<String>,
     refreshRate: Int,
+    connectionMode: com.aurora.proxy.data.ConnectionMode,
     splitConfig: SplitConfig,
     protectionConfig: ProtectionConfig,
     onVisualConfigChange: (AuroraVisualConfig) -> Unit,
+    onConnectionModeChange: (com.aurora.proxy.data.ConnectionMode) -> Unit,
     onSplitChange: (SplitConfig) -> Unit,
     onProtectionChange: (ProtectionConfig) -> Unit,
     onOpenSplit: () -> Unit,
@@ -544,6 +554,43 @@ private fun SettingsMainPage(
         SettingsLabel(strings.sectionNetwork)
         LiquidGlassCard(shape = RoundedCornerShape(24.dp)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = strings.connectionModeTitle,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary
+                    )
+                    AuroraSegmented(
+                        items = listOf(strings.connectionModeTun, strings.connectionModeProxy),
+                        selectedIndex = if (connectionMode == com.aurora.proxy.data.ConnectionMode.PROXY) 1 else 0,
+                        onSelect = { index ->
+                            onConnectionModeChange(
+                                if (index == 1) com.aurora.proxy.data.ConnectionMode.PROXY
+                                else com.aurora.proxy.data.ConnectionMode.TUN
+                            )
+                        }
+                    )
+                    Text(
+                        text = strings.connectionModeShortHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    val vpnConnected by com.aurora.proxy.vpn.AuroraVpnService.isConnectedFlow.collectAsState()
+                    if (vpnConnected) {
+                        Text(
+                            text = strings.connectionModeReconnectHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accentGlow
+                        )
+                    }
+                }
+                SettingsDivider()
                 NetworkEntryRow(
                     title = strings.splitTunnelTitle,
                     subtitle = when (splitConfig.mode) {
